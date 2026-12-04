@@ -58,6 +58,74 @@ export interface CreatePreferenceInput {
   notificationUrl?: string;
 }
 
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+/**
+ * Construye los items de la preferencia MP a partir del pedido (snapshots),
+ * SIN confiar en precios del cliente. Garantiza que la suma cobrada coincida
+ * con `order.total_cents`. Incluye una línea de envío si `shipping_cents>0`.
+ * Si hay descuento o la suma no cuadra, cae a UN ítem por el total del pedido
+ * (el webhook verifica `transaction_amount === total_cents`).
+ */
+export function buildPreferenceItemsFromOrder(order: {
+  order_number: string;
+  total_cents: number;
+  subtotal_cents?: number | null;
+  shipping_cents?: number | null;
+  discount_cents?: number | null;
+  order_items?: Array<{
+    product_id?: string | null;
+    name?: string | null;
+    quantity?: number | null;
+    unit_price_cents?: number | null;
+  }> | null;
+}): PreferenceItemInput[] {
+  const totalCents = order.total_cents ?? 0;
+  const orderNumber = order.order_number || "pedido";
+  const single: PreferenceItemInput = {
+    id: orderNumber,
+    title: `Pedido ${orderNumber}`,
+    quantity: 1,
+    unit_price: round2(totalCents / 100),
+    currency_id: "ARS",
+  };
+
+  const orderItems = order.order_items ?? [];
+  if (orderItems.length === 0) return [single];
+
+  const items: PreferenceItemInput[] = orderItems.map((it) => {
+    const qty = Math.max(1, Math.floor(it.quantity ?? 1));
+    return {
+      id: it.product_id || orderNumber,
+      title: it.name || `Ítem de ${orderNumber}`,
+      quantity: qty,
+      unit_price: round2((it.unit_price_cents ?? 0) / 100),
+      currency_id: "ARS",
+    };
+  });
+
+  const shippingCents = order.shipping_cents ?? 0;
+  if (shippingCents > 0) {
+    items.push({
+      id: `${orderNumber}-envio`,
+      title: "Envío",
+      quantity: 1,
+      unit_price: round2(shippingCents / 100),
+      currency_id: "ARS",
+    });
+  }
+
+  const discountCents = order.discount_cents ?? 0;
+  // Suma en centavos. `unit_price*qty` puede tener fracción de centavo → redondear.
+  const sumCents = Math.round(items.reduce((a, it) => a + it.unit_price * it.quantity * 100, 0));
+  if (discountCents > 0 || sumCents !== totalCents) {
+    return [single];
+  }
+  return items;
+}
+
 export interface PreferenceResult {
   id: string;
   init_point: string;

@@ -10,10 +10,12 @@ export interface PackageInfo {
   heightCm: number;
   widthCm: number;
   lengthCm: number;
+  /** Valor declarado en pesos (asegurado). Si no se pasa, 0. */
+  declaredValue?: number;
 }
 
 export interface ShippingQuote {
-  provider: "andreani" | "correo_argentino";
+  provider: "andreani";
   service: string;
   price: number; // en pesos
   estimatedDays?: string;
@@ -21,7 +23,7 @@ export interface ShippingQuote {
 }
 
 export interface ShippingQuoteResult {
-  provider: "andreani" | "correo_argentino";
+  provider: "andreani";
   configured: boolean;
   ok: boolean;
   message?: string;
@@ -30,7 +32,7 @@ export interface ShippingQuoteResult {
 
 export interface ShippingProvider {
   name: string;
-  id: "andreani" | "correo_argentino";
+  id: "andreani";
   isConfigured(): boolean;
   getQuotes(address: ShippingAddress, pkg: PackageInfo): Promise<ShippingQuoteResult>;
   createShipment?(...args: any[]): Promise<{ ok: boolean; message?: string; trackingCode?: string }>;

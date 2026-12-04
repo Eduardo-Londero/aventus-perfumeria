@@ -77,11 +77,13 @@ export default function AdminPedidosPage() {
 
   const searchParams = useSearchParams();
   const [search, setSearch] = useState("");
-  const [paymentFilter, setPaymentFilter] = useState("");
-  const [shippingFilter, setShippingFilter] = useState("");
+  const [paymentFilter, setPaymentFilter] = useState(searchParams.get("paymentStatus") || "");
+  const [shippingFilter, setShippingFilter] = useState(searchParams.get("shippingStatus") || "");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [noTrackingFilter, setNoTrackingFilter] = useState(searchParams.get("noTracking") === "1");
+  // Atajo de alertas del dashboard (`pendingPayment`, `paidNotDispatched`, `noTracking`, `shippingProblems`).
+  const [alertFilter, setAlertFilter] = useState(searchParams.get("alert") || "");
 
   const [summary, setSummary] = useState<Summary | null>(null);
 
@@ -115,6 +117,7 @@ export default function AdminPedidosPage() {
       if (paymentFilter) params.set("paymentStatus", paymentFilter);
       if (shippingFilter) params.set("shippingStatus", shippingFilter);
       if (noTrackingFilter) params.set("noTracking", "1");
+      if (alertFilter) params.set("alert", alertFilter);
       if (dateFrom) params.set("dateFrom", dateFrom);
       if (dateTo) params.set("dateTo", dateTo);
       params.set("page", String(page));
@@ -149,7 +152,7 @@ export default function AdminPedidosPage() {
     } finally {
       setLoading(false);
     }
-  }, [search, paymentFilter, shippingFilter, noTrackingFilter, dateFrom, dateTo, page, showToast]);
+  }, [search, paymentFilter, shippingFilter, noTrackingFilter, alertFilter, dateFrom, dateTo, page, showToast]);
 
   useEffect(() => {
     load();
@@ -626,11 +629,7 @@ export default function AdminPedidosPage() {
                     size="sm"
                     variant="secondary"
                     onClick={async () => {
-                      const carrier = (selected.shippingCarrier || "").toLowerCase();
-                      const endpoint =
-                        carrier.includes("correo") || carrier.includes("argentino")
-                          ? "/api/shipping/correo-argentino/label"
-                          : "/api/shipping/andreani/label";
+                      const endpoint = "/api/shipping/andreani/label";
                       try {
                         const res = await fetch(endpoint, {
                           method: "POST",
@@ -668,62 +667,33 @@ export default function AdminPedidosPage() {
                   </Button>
                 )}
                 {!selected.shippingTrackingCode && (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={async () => {
-                        try {
-                          const res = await fetch("/api/shipping/correo-argentino/create", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ orderNumber: selected.id }),
-                          });
-                          const data = await res.json();
-                          if (!res.ok || !data.ok) {
-                            showToast(data?.message || "No se pudo generar el envío", "error");
-                            return;
-                          }
-                          showToast(`Envío creado. Tracking: ${data.trackingCode}`, "success");
-                          await load();
-                          const r = await fetch(`/api/admin/orders/${encodeURIComponent(selected.id)}`);
-                          const d = await r.json();
-                          if (d.ok) setSelected(d.order);
-                        } catch {
-                          showToast("Error de red", "error");
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={async () => {
+                      try {
+                        const res = await fetch("/api/shipping/andreani/create", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ orderNumber: selected.id }),
+                        });
+                        const data = await res.json();
+                        if (!res.ok || !data.ok) {
+                          showToast(data?.message || "No se pudo generar el envío", "error");
+                          return;
                         }
-                      }}
-                    >
-                      Generar envío CA
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={async () => {
-                        try {
-                          const res = await fetch("/api/shipping/andreani/create", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ orderNumber: selected.id }),
-                          });
-                          const data = await res.json();
-                          if (!res.ok || !data.ok) {
-                            showToast(data?.message || "No se pudo generar el envío", "error");
-                            return;
-                          }
-                          showToast(`Envío creado. Tracking: ${data.trackingCode}`, "success");
-                          await load();
-                          const r = await fetch(`/api/admin/orders/${encodeURIComponent(selected.id)}`);
-                          const d = await r.json();
-                          if (d.ok) setSelected(d.order);
-                        } catch {
-                          showToast("Error de red", "error");
-                        }
-                      }}
-                    >
-                      Generar envío Andreani
-                    </Button>
-                  </>
+                        showToast(`Envío creado. Tracking: ${data.trackingCode}`, "success");
+                        await load();
+                        const r = await fetch(`/api/admin/orders/${encodeURIComponent(selected.id)}`);
+                        const d = await r.json();
+                        if (d.ok) setSelected(d.order);
+                      } catch {
+                        showToast("Error de red", "error");
+                      }
+                    }}
+                  >
+                    Generar envío Andreani
+                  </Button>
                 )}
                 <select
                   className="px-2 py-1 border border-gray-300 rounded text-sm"

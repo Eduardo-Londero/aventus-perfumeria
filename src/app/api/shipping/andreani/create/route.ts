@@ -41,8 +41,25 @@ export async function POST(req: NextRequest) {
   const cfg = getAndreaniConfig();
   const customerName = order.customer_name || "Cliente";
 
+  // Un único bulto agregado. Andreani no recibe un paquete por ítem: el peso
+  // total se suma por unidad (0.5kg/u.; si el catálogo aporta `weightGrams`
+  // en `order_items`, se usa) y el valor declarado es el subtotal de productos.
+  const items: any[] = order.order_items ?? [];
+  const totalKilos = items.reduce(
+    (sum, it) =>
+      sum +
+      Math.max(
+        0.01,
+        ((it.weightGrams ?? it.weight_grams ?? 500) / 1000) * (it.quantity || 1)
+      ),
+    0
+  );
+  const declaredValue = Math.round(
+    items.reduce((sum, it) => sum + (it.line_total_cents || 0), 0) / 100
+  );
+
   // Payload basado en la documentación de Andreani (v2 ordenes-de-envio).
-  // Ajustar según la estructura real de tu contrato.
+  // Verificá los nombres exactos contra tu contrato Andreani.
   const payload = {
     cliente: cfg.cliente,
     contrato: cfg.contrato,
@@ -74,16 +91,15 @@ export async function POST(req: NextRequest) {
       email: order.customer_email || "",
       telefono: order.customer_phone || "",
     },
-    bultos: (order.order_items ?? []).slice(0, 1).map((it: any) => ({
-      kilos: Math.max(0.1, (it.quantity || 1) * 0.5),
-      valorDeclarado: Math.round((it.line_total_cents || 0) / 100),
-      altoCm: 10,
-      anchoCm: 10,
-      largoCm: 10,
-    })),
-    ...(order.order_items?.length ? {} : {
-      bultos: [{ kilos: 0.5, valorDeclarado: 0, altoCm: 10, anchoCm: 10, largoCm: 10 }],
-    }),
+    bultos: [
+      {
+        kilos: Math.max(0.01, totalKilos || 0.5),
+        valorDeclarado: declaredValue,
+        altoCm: 10,
+        anchoCm: 10,
+        largoCm: 10,
+      },
+    ],
   };
 
   const result = await andreaniProvider.createShipment!(payload);

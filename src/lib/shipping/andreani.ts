@@ -1,19 +1,49 @@
-import { hasAndreaniConfig } from "./config";
+import { hasAndreaniConfig, getAndreaniConfig } from "./config";
 import type { ShippingAddress, PackageInfo, ShippingQuote, ShippingQuoteResult, ShippingProvider } from "./types";
 
+// ============================================================================
+// Andreani (proveedor de envíos)
+// ============================================================================
+//   - base QA:    https://apisqa.andreani.com   (ANDREANI_DEBUG=true)
+//   - base prod:  https://apis.andreani.com
+//   - login:      GET {base}/login  Basic base64(user:pass) → header x-authorization-token
+//   - cotizar:    GET {base}/v1/tarifas?cpDestino=&cpOrigen=&contrato=&cliente=&sucursalOrigen=&bultos=
+//   - crear envío:POST {base}/v2/ordenes-de-envio
+//   - etiqueta:   GET {base}/v2/ordenes-de-envio/{nro}/etiquetas?tipo=
+//   - tracking:   GET {base}/v1/envios/{nro}/trazas
+//
+// Optimizaciones aplicadas:
+//   - cache del token de login (no re-login por cada request);
+//   - reintento único ante 401 (token vencido) con nuevo login;
+//   - base desde config; `ANDREANI_API_BASE` no existe (no se usa);
+//   - normalización de CP; envío `cpOrigen` (SHIPPING_ORIGIN_POSTAL_CODE);
+//   - `valorDeclarado` por bulto; peso real por gramo; kilos >= 0.01;
+//   - mapeo tolerante de tarifas; resultado claro si no hay tarifas.
+// ============================================================================
+
+const ANDREANI_TOKEN_TTL_MS = 30 * 60 * 1000;
+
+let cachedToken: { value: string; expiresAt: number } | null = null;
+
 function andreaniBase(): string {
-  const debug = (process.env.ANDREANI_DEBUG || "").toLowerCase() === "true";
-  return debug ? "https://apisqa.andreani.com" : "https://apis.andreani.com";
+  return getAndreaniConfig().base;
+}
+
+function basicAuth(): string {
+  const { username, password } = getAndreaniConfig();
+  return `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
+}
+
+/** Normaliza código postal argentino: sin espacios, mayúsculas. */
+export function normalizeCp(cp: string): string {
+  return (cp || "").toUpperCase().replace(/\s+/g, "").trim();
 }
 
 async function andreaniLogin(): Promise<string> {
-  const username = process.env.ANDREANI_USERNAME?.trim() || "";
-  const password = process.env.ANDREANI_PASSWORD?.trim() || "";
-  const hash = Buffer.from(`${username}:${password}`).toString("base64");
   const res = await fetch(`${andreaniBase()}/login`, {
     method: "GET",
     headers: {
-      Authorization: `Basic ${hash}`,
+      Authorization: basicAuth(),
       "Content-Type": "application/json",
     },
   });
@@ -25,12 +55,21 @@ async function andreaniLogin(): Promise<string> {
     res.headers.get("X-Authorization-Token") ||
     res.headers.get("x-authorization-token");
   if (!token) throw new Error("Andreani no devolvió token de autorización.");
+  cachedToken = { value: token, expiresAt: Date.now() + ANDREANI_TOKEN_TTL_MS };
   return token;
 }
 
-async function andreaniFetch(path: string, init: RequestInit = {}): Promise<any> {
-  const token = await andreaniLogin();
-  const res = await fetch(`${andreaniBase()}${path}`, {
+async function getToken(): Promise<string> {
+  if (cachedToken && cachedToken.expiresAt > Date.now()) return cachedToken.value;
+  return andreaniLogin();
+}
+
+async function rawFetch(
+  path: string,
+  init: RequestInit,
+  token: string
+): Promise<Response> {
+  return fetch(`${andreaniBase()}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
@@ -38,13 +77,47 @@ async function andreaniFetch(path: string, init: RequestInit = {}): Promise<any>
       ...(init.headers as Record<string, string> | undefined),
     },
   });
+}
+
+async function parseBody(res: Response): Promise<any> {
   const text = await res.text();
   let data: any = null;
-  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  return data;
+}
+
+async function andreaniFetch(path: string, init: RequestInit = {}): Promise<any> {
+  // 1er intento con token cacheado; si 401, re-login una vez y reintento.
+  let token = await getToken();
+  let res = await rawFetch(path, init, token);
+  if (res.status === 401) {
+    cachedToken = null;
+    token = await andreaniLogin();
+    res = await rawFetch(path, init, token);
+  }
+  const data = await parseBody(res);
   if (!res.ok) {
     throw new Error(typeof data === "string" ? data : data?.message || `Andreani ${res.status}`);
   }
   return data;
+}
+
+/** Solo para tests: limpia el cache de token. */
+export function resetAndreaniTokenCacheForTests(): void {
+  cachedToken = null;
+}
+
+function num(...vals: any[]): number {
+  for (const v of vals) {
+    if (v === null || v === undefined || v === "") continue;
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return 0;
 }
 
 export const andreaniProvider: ShippingProvider = {
@@ -57,56 +130,79 @@ export const andreaniProvider: ShippingProvider = {
     if (!hasAndreaniConfig()) {
       return { provider: "andreani", configured: false, ok: false, message: "Andreani no configurado.", quotes: [] };
     }
-    const contrato = process.env.ANDREANI_CONTRATO?.trim() || "";
-    const cliente = process.env.ANDREANI_CLIENTE?.trim() || "";
-    const sucursalOrigen = process.env.ANDREANI_SUCURSAL_ORIGEN?.trim() || "";
+
+    const cfg = getAndreaniConfig();
+    const cpDestino = normalizeCp(address.postalCode);
+    if (!cpDestino) {
+      return { provider: "andreani", configured: true, ok: false, message: "Falta código postal.", quotes: [] };
+    }
+
+    // Un único bulto agregado. Peso >= 10g para no rechazar; kilos = gramos/1000.
     const bultos = [
       {
-        altoCm: pkg.heightCm,
-        anchoCm: pkg.widthCm,
-        largoCm: pkg.lengthCm,
-        kilos: pkg.weightGrams / 1000,
-        valorDeclarado: 0,
+        altoCm: Math.max(1, pkg.heightCm || 10),
+        anchoCm: Math.max(1, pkg.widthCm || 10),
+        largoCm: Math.max(1, pkg.lengthCm || 10),
+        kilos: Math.max(0.01, (pkg.weightGrams || 500) / 1000),
+        valorDeclarado: pkg.declaredValue ?? 0,
       },
     ];
+
     const params = new URLSearchParams();
-    params.set("cpDestino", address.postalCode);
-    params.set("contrato", contrato);
-    params.set("cliente", cliente);
-    if (sucursalOrigen) params.set("sucursalOrigen", sucursalOrigen);
-    // bultos as JSON string
+    params.set("cpDestino", cpDestino);
+    // Origen del envío: sin CP de origen Andreani no puede calcular bien la tarifa.
+    if (cfg.originPostalCode) params.set("cpOrigen", normalizeCp(cfg.originPostalCode));
+    params.set("contrato", cfg.contrato);
+    params.set("cliente", cfg.cliente);
+    if (cfg.sucursalOrigen) params.set("sucursalOrigen", cfg.sucursalOrigen);
     params.set("bultos", JSON.stringify(bultos));
 
     try {
       const data = await andreaniFetch(`/v1/tarifas?${params.toString()}`, { method: "GET" });
-      // Mapeo genérico: Andreani devuelve un array de tarifas o un objeto
-      const items = Array.isArray(data) ? data : (data?.tarifas || data?.options || [data]);
+
+      // Andreani puede devolver array, {tarifas:[...]}, {options:[...]} o un objeto único.
+      const items: any[] = Array.isArray(data)
+        ? data
+        : data?.tarifas || data?.options || data?.results || (data ? [data] : []);
+
       const quotes: ShippingQuote[] = items
-        .filter((it: any) => it && (it.tarifa || it.precio || it.amount || it.price))
+        .filter((it: any) => it && num(it.tarifa, it.precio, it.amount, it.price, it.valor, it.tarifaTotal) > 0)
         .map((it: any) => ({
           provider: "andreani" as const,
-          service: it.servicio || it.service || it.modalidad || "Andreani",
-          price: Number(it.tarifa || it.precio || it.amount || it.price || 0),
-          estimatedDays: it.plazoEntrega || it.estimatedDays || it.tiempoEntrega,
+          service: String(it.servicio || it.service || it.modalidad || it.producto || "Andreani"),
+          price: num(it.tarifa, it.precio, it.amount, it.price, it.valor, it.tarifaTotal),
+          estimatedDays:
+            it.plazoEntrega || it.estimatedDays || it.tiempoEntrega || it.plazo || undefined,
           raw: it,
         }));
-      if (quotes.length === 0) {
-        // Fallback: maybe data itself is a single tarifa
-        const price = Number(data?.tarifa || data?.precio || data?.amount || data?.price || 0);
-        if (price > 0) {
-          quotes.push({ provider: "andreani", service: data?.servicio || "Andreani", price, estimatedDays: data?.plazoEntrega, raw: data });
-        }
-      }
-      return { provider: "andreani", configured: true, ok: quotes.length > 0, message: quotes.length === 0 ? "Sin tarifas disponibles." : undefined, quotes };
+
+      return {
+        provider: "andreani",
+        configured: true,
+        ok: quotes.length > 0,
+        message: quotes.length === 0 ? "Sin tarifas disponibles." : undefined,
+        quotes,
+      };
     } catch (err) {
-      return { provider: "andreani", configured: true, ok: false, message: err instanceof Error ? err.message : "Error cotizando con Andreani.", quotes: [] };
+      return {
+        provider: "andreani",
+        configured: true,
+        ok: false,
+        message: err instanceof Error ? err.message : "Error cotizando con Andreani.",
+        quotes: [],
+      };
     }
   },
   async createShipment(input: any): Promise<{ ok: boolean; message?: string; trackingCode?: string }> {
     if (!hasAndreaniConfig()) return { ok: false, message: "Andreani no configurado." };
     try {
       const data = await andreaniFetch("/v2/ordenes-de-envio", { method: "POST", body: JSON.stringify(input) });
-      const tn = data?.numeroAndreani || data?.numeroEnvio || data?.trackingNumber || data?.id;
+      const tn =
+        data?.numeroAndreani ||
+        data?.numeroEnvio ||
+        data?.numeroDeEtiqueta ||
+        data?.trackingNumber ||
+        data?.id;
       return { ok: true, trackingCode: tn };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : "Error creando envío." };
@@ -116,15 +212,26 @@ export const andreaniProvider: ShippingProvider = {
     // Andreani no expone cancelación en esta API (según SDK). Se deja como no soportado.
     return { ok: false, message: "Cancelación no soportada por la API de Andreani." };
   },
-  async generateLabel(trackingNumber: string, tipo: string = ""): Promise<{ ok: boolean; message?: string; fileBase64?: string; fileName?: string }> {
+  async generateLabel(
+    trackingNumber: string,
+    tipo: string = ""
+  ): Promise<{ ok: boolean; message?: string; fileBase64?: string; fileName?: string }> {
     if (!hasAndreaniConfig()) return { ok: false, message: "Andreani no configurado." };
     try {
       const suffix = tipo ? `?tipo=${encodeURIComponent(tipo)}` : "";
-      const token = await andreaniLogin();
-      const res = await fetch(`${andreaniBase()}/v2/ordenes-de-envio/${encodeURIComponent(trackingNumber)}/etiquetas${suffix}`, {
-        method: "GET",
-        headers: { "x-authorization-token": token },
-      });
+      const token = await getToken();
+      let res = await fetch(
+        `${andreaniBase()}/v2/ordenes-de-envio/${encodeURIComponent(trackingNumber)}/etiquetas${suffix}`,
+        { method: "GET", headers: { "x-authorization-token": token } }
+      );
+      if (res.status === 401) {
+        cachedToken = null;
+        const t = await andreaniLogin();
+        res = await fetch(
+          `${andreaniBase()}/v2/ordenes-de-envio/${encodeURIComponent(trackingNumber)}/etiquetas${suffix}`,
+          { method: "GET", headers: { "x-authorization-token": t } }
+        );
+      }
       if (!res.ok) throw new Error(`Andreani ${res.status}`);
       const buf = await res.arrayBuffer();
       const base64 = Buffer.from(buf).toString("base64");
@@ -133,11 +240,14 @@ export const andreaniProvider: ShippingProvider = {
       return { ok: false, message: err instanceof Error ? err.message : "Error generando etiqueta." };
     }
   },
-  async getTracking(trackingCode: string): Promise<{ ok: boolean; message?: string; status?: string; url?: string; data?: any }> {
+  async getTracking(
+    trackingCode: string
+  ): Promise<{ ok: boolean; message?: string; status?: string; url?: string; data?: any }> {
     if (!hasAndreaniConfig()) return { ok: false, message: "Andreani no configurado." };
     try {
       const data = await andreaniFetch(`/v1/envios/${encodeURIComponent(trackingCode)}/trazas`, { method: "GET" });
-      const status = Array.isArray(data) ? data[data.length - 1]?.estado || data[data.length - 1]?.status : data?.estado || data?.status;
+      const last = Array.isArray(data) ? data[data.length - 1] : data;
+      const status = last?.estado || last?.status || last?.evento || last?.event?.[0]?.status;
       return { ok: true, status, data };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : "Error consultando tracking." };

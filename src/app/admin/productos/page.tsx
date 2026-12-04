@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import Image from "next/image";
 import { useToast } from "@/context/ToastContext";
 import { formatPrice } from "@/config/site";
@@ -21,20 +22,44 @@ type SortOption = "stock-desc" | "stock-asc" | "name-asc" | "name-desc" | "price
 
 export default function AdminProductosPage() {
   const { showToast } = useToast();
+  const searchParams = useSearchParams();
   const [products, setProducts] = useState<Product[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [stockFilter, setStockFilter] = useState<StockFilter>("all");
+  const [stockFilter, setStockFilter] = useState<StockFilter>(
+    (searchParams.get("stock") as StockFilter | null) ?? "all"
+  );
   const [sortBy, setSortBy] = useState<SortOption>("newest");
   const [brandFilter, setBrandFilter] = useState<string>("all");
   const [genderFilter, setGenderFilter] = useState<string>("all");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [offerFilter, setOfferFilter] = useState<string>("all");
+  // El costo no viaja en el catálogo público (dato sensible): se pide aparte
+  // a un endpoint autenticado y se combina solo en el panel de admin.
+  const [costs, setCosts] = useState<Record<string, number | null>>({});
 
   useCatalogSync(() => setProducts(dbProducts.getAll()));
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/admin/product-costs")
+      .then((r) => r.json())
+      .then((data) => {
+        if (!cancelled && data?.ok && data.costs) {
+          setCosts(data.costs as Record<string, number | null>);
+        }
+      })
+      .catch(() => {
+        // Backend local o sin sesión: el formulario sigue funcionando con el
+        // costo que ya tenga el producto en memoria.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const filteredProducts = useMemo(() => {
     let result = [...products];
@@ -57,7 +82,8 @@ export default function AdminProductosPage() {
         result = result.filter((p) => p.stock === 0);
         break;
       case "low":
-        result = result.filter((p) => p.stock > 0 && p.stock <= 3);
+        // Mismo umbral que el dashboard (`getAlerts.lowStock` / `getKpis`): 1–5.
+        result = result.filter((p) => p.stock > 0 && p.stock <= 5);
         break;
       case "available":
         result = result.filter((p) => p.stock > 0);
@@ -154,7 +180,11 @@ export default function AdminProductosPage() {
   };
 
   const handleEdit = (product: Product) => {
-    setEditingProduct(product);
+    setEditingProduct({
+      ...product,
+      // `id in costs` distingue "sin costo" (null) de "no consultado".
+      cost: product.id in costs ? costs[product.id] ?? undefined : product.cost,
+    });
     setIsModalOpen(true);
   };
 
@@ -165,16 +195,22 @@ export default function AdminProductosPage() {
 
   const handleSave = (product: Product) => {
     try {
+      let savedId: string;
       if (editingProduct) {
         // Edición: se opera sobre el ID del producto seleccionado, nunca sobre uno nuevo.
-        dbProducts.update(editingProduct.id, product);
+        savedId = editingProduct.id;
+        dbProducts.update(savedId, product);
         showToast("Producto actualizado correctamente");
       } else {
         // Alta: el formulario no trae ID, se asigna uno único antes de persistir.
-        const id = typeof product.id === "string" && product.id.trim() ? product.id : generateProductId();
-        dbProducts.create({ ...product, id });
+        savedId =
+          typeof product.id === "string" && product.id.trim()
+            ? product.id
+            : generateProductId();
+        dbProducts.create({ ...product, id: savedId });
         showToast("Producto creado correctamente");
       }
+      setCosts((prev) => ({ ...prev, [savedId]: product.cost ?? null }));
       setProducts(dbProducts.getAll());
       setIsModalOpen(false);
     } catch (error) {
@@ -263,7 +299,7 @@ export default function AdminProductosPage() {
             >
               <option value="all">Todos</option>
               <option value="out">Sin stock</option>
-              <option value="low">Stock bajo (1-3)</option>
+              <option value="low">Stock bajo (1-5)</option>
               <option value="available">Con stock</option>
               <option value="high">Stock alto (&gt;10)</option>
             </select>
@@ -576,19 +612,24 @@ function ProductFormModal({
             <textarea value={form.description || ""} onChange={(e) => setForm({ ...form, description: e.target.value })} rows={3} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500" />
           </div>
 
-          {/* Price & Stock */}
-          <div className="grid grid-cols-3 gap-4">
+          {/* Price, cost & Stock */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Precio *</label>
-              <input type="number" required value={form.price || 0} onChange={(e) => setForm({ ...form, price: Number(e.target.value) })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500" />
+              <input type="number" min="0" required value={form.price || 0} onChange={(e) => setForm({ ...form, price: Number(e.target.value) })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Costo (opcional)</label>
+              <input type="number" min="0" value={form.cost ?? ""} onChange={(e) => setForm({ ...form, cost: e.target.value === "" ? null : Number(e.target.value) })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500" placeholder="Costo de adquisición" />
+              <p className="text-[10px] text-gray-400 mt-1">En pesos. Para calcular rentabilidad y margen.</p>
             </div>
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Precio anterior</label>
-              <input type="number" value={form.previousPrice || ""} onChange={(e) => setForm({ ...form, previousPrice: e.target.value ? Number(e.target.value) : undefined })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500" />
+              <input type="number" min="0" value={form.previousPrice || ""} onChange={(e) => setForm({ ...form, previousPrice: e.target.value ? Number(e.target.value) : undefined })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500" />
             </div>
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Stock</label>
-              <input type="number" value={form.stock || 0} onChange={(e) => setForm({ ...form, stock: Number(e.target.value) })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500" />
+              <input type="number" min="0" value={form.stock || 0} onChange={(e) => setForm({ ...form, stock: Number(e.target.value) })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500" />
             </div>
           </div>
 

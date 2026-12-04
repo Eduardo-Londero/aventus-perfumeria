@@ -224,6 +224,16 @@ export function mapProductToRow(value) {
       body.previousPrice === undefined || body.previousPrice === null
         ? null
         : arsToCents(reqPrice(body.previousPrice, "previousPrice")),
+    // Semántica del costo (igual que catalogWriteService):
+    //   ausente/undefined → no tocar; null/"" → borrar; número → guardar.
+    ...(body.cost === undefined
+      ? {}
+      : {
+          cost_cents:
+            body.cost === null || body.cost === ""
+              ? null
+              : arsToCents(reqPrice(body.cost, "cost")),
+        }),
     discount: optDiscount(body.discount),
     images: optStrArray(body.images, "images", { required: true, maxItems: 20 }),
     size: optText(body.size, "size", { nullAs: null }),

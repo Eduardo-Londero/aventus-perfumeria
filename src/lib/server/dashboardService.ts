@@ -5,29 +5,109 @@
  * los pedidos reales de Supabase. El navegador nunca descarga la lista
  * completa para calcular estadísticas.
  *
- * Convenciones:
- *   - "Venta válida" = pedido NO cancelado (status != cancelado). Se usa
- *     `total_cents` como importe de la venta.
- *   - "Dinero cobrado" = pagos con payment_status = 'paid' (importe total).
- *   - "Pendiente de cobro" = total - cobrado de pedidos no cancelados.
- *   - "Pendiente de despacho" = pedidos pagados con shipping_status != entregado
- *     y != problema... en realidad: pagados y shipping_status in (sin_preparar, preparando).
- *   - Fechas: los parámetros from/to son ISO UTC; la conversión a la zona de
- *     Argentina se hace en el cliente al armar los rangos.
+ * Convenciones (actualizadas):
+ *   - "Venta válida" = pedido NI cancelado NI expirado/rechazado/reembolsado.
+ *     Un pedido con pago pendiente sigue siendo una venta válida (todavía no
+ *     cobrada): es lo que permite mostrar "Pendiente de cobro".
+ *   - "Dinero cobrado" = ventas válidas con payment_status = 'paid'.
+ *   - "Pendiente de cobro" = facturación de ventas válidas - cobrado.
+ *   - "Pendiente de despacho" = ventas válidas pagadas con shipping_status
+ *     en (sin_preparar, preparando).
+ *   - Zona horaria: TODOS los agrupamientos (día, semana, mes, año y día de
+ *     la semana) se hacen en America/Argentina/Buenos_Aires (UTC-3 fijo).
+ *     Antes se agrupaba en UTC y las ventas de la noche caían al día
+ *     siguiente.
+ *   - Series: se rellenan TODOS los buckets del período con ceros, para que
+ *     el gráfico no comprima los días sin ventas y la comparación contra el
+ *     período anterior quede alineada por índice.
+ *   - Rentabilidad: solo se suman pedidos con el costo COMPLETO de todos sus
+ *     ítems. Si falta el costo de un ítem, el pedido se excluye de facturación
+ *     Y de costo (no se inventa el faltante). La facturación de rentabilidad
+ *     usa el subtotal de productos (sin envío); el envío cobrado se informa
+ *     aparte porque no se conoce su costo real.
  */
 
 import { getSupabaseAdmin } from "@/lib/server/supabaseAdmin";
 import { centsToPesos } from "@/lib/orderMapping";
 
-function safeNum(v: any): number {
-  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+/** Argentina no aplica horario de verano desde 2009: UTC-3 fijo. */
+const ART_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+type Granularity = "day" | "week" | "month" | "year";
+
+/** Fecha UTC del instante, desplazada a la hora argentina. */
+function artDate(iso: string): Date {
+  return new Date(new Date(iso).getTime() - ART_OFFSET_MS);
+}
+
+/** Clave YYYY-MM-DD del instante en hora argentina. */
+function artDayKey(iso: string): string {
+  return artDate(iso).toISOString().slice(0, 10);
+}
+
+function addDayKey(key: string, n: number): string {
+  const d = new Date(`${key}T12:00:00.000Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/** Bucket (día / lunes de la semana / mes / año) de una fecha ART. */
+function bucketOfDay(dayKey: string, granularity: Granularity): string {
+  if (granularity === "day") return dayKey;
+  if (granularity === "week") {
+    const d = new Date(`${dayKey}T12:00:00.000Z`);
+    const day = d.getUTCDay();
+    const diff = day === 0 ? -6 : 1 - day;
+    d.setUTCDate(d.getUTCDate() + diff);
+    return d.toISOString().slice(0, 10);
+  }
+  if (granularity === "month") return dayKey.slice(0, 7);
+  return dayKey.slice(0, 4);
+}
+
+/**
+ * Enumera todos los buckets entre dos instantes, en hora argentina, sin
+ * repetir. El tope defensivo evita un bucle infinito con rangos inválidos.
+ */
+function enumerateBuckets(
+  fromIso: string,
+  toIso: string,
+  granularity: Granularity
+): string[] {
+  const start = artDayKey(fromIso);
+  const end = artDayKey(toIso);
+  const keys = new Set<string>();
+  let cursor = start;
+  let guard = 0;
+  while (cursor <= end && guard < 366 * 20) {
+    keys.add(bucketOfDay(cursor, granularity));
+    cursor = addDayKey(cursor, 1);
+    guard += 1;
+  }
+  return Array.from(keys).sort();
+}
+
+/** Estados que NO representan una venta válida. */
+function isCancelledOrder(o: any): boolean {
+  return (
+    o.fulfillment_status === "cancelled" ||
+    o.payment_status === "expired" ||
+    o.payment_status === "rejected" ||
+    o.payment_status === "refunded"
+  );
+}
+
+function isValidSale(o: any): boolean {
+  return !isCancelledOrder(o);
 }
 
 async function fetchOrdersInRange(from: string, to: string): Promise<any[]> {
   const admin = getSupabaseAdmin();
   const { data, error } = await admin
     .from("orders")
-    .select("id, order_number, created_at, payment_status, fulfillment_status, shipping_status, payment_method, total_cents, subtotal_cents, shipping_cents, discount_cents, customer_name, customer_phone, customer_email, user_id, stock_released, order_items(product_id, name, brand_name, quantity, unit_price_cents, line_total_cents, cost_cents)")
+    .select(
+      "id, order_number, created_at, payment_status, fulfillment_status, shipping_status, payment_method, total_cents, subtotal_cents, shipping_cents, discount_cents, customer_name, customer_phone, customer_email, user_id, stock_released, order_items(product_id, name, brand_name, image_url, quantity, unit_price_cents, line_total_cents, cost_cents)"
+    )
     .gte("created_at", from)
     .lte("created_at", to);
   if (error) throw new Error(error.message);
@@ -57,21 +137,24 @@ export async function getKpis(from: string, to: string): Promise<Kpis> {
   const admin = getSupabaseAdmin();
   const current = await fetchOrdersInRange(from, to);
 
-  // período anterior (misma duración)
+  // Período anterior (misma duración, sin solaparse con el actual).
   const duration = new Date(to).getTime() - new Date(from).getTime();
   const prevFrom = new Date(new Date(from).getTime() - duration).toISOString();
-  const prevTo = new Date(new Date(to).getTime() - duration).toISOString();
+  const prevTo = new Date(new Date(from).getTime() - 1).toISOString();
   const previous = await fetchOrdersInRange(prevFrom, prevTo);
 
   function calc(orders: any[]) {
-    const valid = orders.filter((o) => o.payment_status !== "expired" && o.fulfillment_status !== "cancelled");
-    // cancelled = fulfillment cancelled OR payment expired/refunded due to cancel
-    const cancelled = orders.filter((o) => o.fulfillment_status === "cancelled").length;
-    const paid = orders.filter((o) => o.payment_status === "paid");
+    const valid = orders.filter(isValidSale);
+    const cancelled = orders.filter(isCancelledOrder).length;
+    const paid = valid.filter((o) => o.payment_status === "paid");
     const revenue = valid.reduce((a, o) => a + (o.total_cents ?? 0), 0);
     const collected = paid.reduce((a, o) => a + (o.total_cents ?? 0), 0);
-    const pendingPayment = orders.filter((o) => o.payment_status === "pending" || o.payment_status === "partial").length;
-    const pendingDispatch = paid.filter((o) => o.shipping_status === "sin_preparar" || o.shipping_status === "preparando").length;
+    const pendingPayment = valid.filter(
+      (o) => o.payment_status === "pending" || o.payment_status === "partial"
+    ).length;
+    const pendingDispatch = paid.filter(
+      (o) => o.shipping_status === "sin_preparar" || o.shipping_status === "preparando"
+    ).length;
     return {
       totalOrders: orders.length,
       cancelled,
@@ -87,8 +170,11 @@ export async function getKpis(from: string, to: string): Promise<Kpis> {
   const c = calc(current);
   const p = calc(previous);
 
-  // stock
-  const { data: products } = await admin.from("products").select("stock");
+  // Stock: solo productos activos (los inactivos no son alertas de reposición).
+  const { data: products } = await admin
+    .from("products")
+    .select("stock")
+    .eq("is_active", true);
   const lowStock = (products ?? []).filter((pr: any) => pr.stock > 0 && pr.stock <= 5).length;
   const outOfStock = (products ?? []).filter((pr: any) => pr.stock === 0).length;
 
@@ -122,33 +208,25 @@ export interface SeriesPoint {
   prevOrders: number;
 }
 
-export async function getSalesSeries(from: string, to: string, granularity: "day" | "week" | "month" | "year"): Promise<SeriesPoint[]> {
+export async function getSalesSeries(
+  from: string,
+  to: string,
+  granularity: Granularity
+): Promise<SeriesPoint[]> {
   const duration = new Date(to).getTime() - new Date(from).getTime();
   const prevFrom = new Date(new Date(from).getTime() - duration).toISOString();
-  const prevTo = new Date(new Date(to).getTime() - duration).toISOString();
+  const prevTo = new Date(new Date(from).getTime() - 1).toISOString();
 
-  const [cur, prev] = await Promise.all([fetchOrdersInRange(from, to), fetchOrdersInRange(prevFrom, prevTo)]);
-
-  function bucketKey(iso: string): string {
-    const d = new Date(iso);
-    if (granularity === "day") return d.toISOString().slice(0, 10);
-    if (granularity === "week") {
-      // ISO week: Monday-based. Use date of Monday.
-      const day = d.getUTCDay();
-      const diff = (day === 0 ? -6 : 1) - day;
-      const monday = new Date(d);
-      monday.setUTCDate(d.getUTCDate() + diff);
-      return monday.toISOString().slice(0, 10);
-    }
-    if (granularity === "month") return d.toISOString().slice(0, 7);
-    return d.toISOString().slice(0, 4);
-  }
+  const [cur, prev] = await Promise.all([
+    fetchOrdersInRange(from, to),
+    fetchOrdersInRange(prevFrom, prevTo),
+  ]);
 
   function aggregate(orders: any[]): Map<string, { revenue: number; orders: number }> {
     const m = new Map<string, { revenue: number; orders: number }>();
     for (const o of orders) {
-      if (o.fulfillment_status === "cancelled") continue;
-      const k = bucketKey(o.created_at);
+      if (!isValidSale(o)) continue;
+      const k = bucketOfDay(artDayKey(o.created_at), granularity);
       const e = m.get(k) ?? { revenue: 0, orders: 0 };
       e.revenue += o.total_cents ?? 0;
       e.orders += 1;
@@ -160,15 +238,14 @@ export async function getSalesSeries(from: string, to: string, granularity: "day
   const curMap = aggregate(cur);
   const prevMap = aggregate(prev);
 
-  // Build sorted keys from current
-  const keys = Array.from(curMap.keys()).sort();
-  // Align previous by index (shifted)
-  const prevKeys = Array.from(prevMap.keys()).sort();
+  // Series completas: incluyen los buckets sin ventas (en 0).
+  const currentKeys = enumerateBuckets(from, to, granularity);
+  const prevKeys = enumerateBuckets(prevFrom, prevTo, granularity);
 
-  return keys.map((k, i) => {
-    const c = curMap.get(k)!;
+  return currentKeys.map((k, i) => {
+    const c = curMap.get(k) ?? { revenue: 0, orders: 0 };
     const pk = prevKeys[i];
-    const p = pk ? prevMap.get(pk)! : { revenue: 0, orders: 0 };
+    const p = (pk ? prevMap.get(pk) : undefined) ?? { revenue: 0, orders: 0 };
     return {
       key: k,
       revenue: centsToPesos(c.revenue),
@@ -189,25 +266,35 @@ export interface MonthlyRow {
   change: number; // % vs mes anterior
 }
 
-export async function getMonthly(year: number): Promise<{ rows: MonthlyRow[]; bestMonth: string | null; totalRevenue: number; growthVsPrevYear: number }> {
-  const admin = getSupabaseAdmin();
-  const from = `${year}-01-01T00:00:00.000Z`;
-  const to = `${year}-12-31T23:59:59.999Z`;
+export async function getMonthly(year: number): Promise<{
+  rows: MonthlyRow[];
+  bestMonth: string | null;
+  totalRevenue: number;
+  growthVsPrevYear: number;
+}> {
+  // Límites del año en hora argentina (UTC-3): 01/01 00:00 → 31/12 23:59:59.
+  // Si se usaran los límites UTC, las ventas del 31/12 a la tarde/noche
+  // quedarían afuera del año.
+  const from = `${year}-01-01T03:00:00.000Z`;
+  const to = `${year + 1}-01-01T02:59:59.999Z`;
   const rows = await fetchOrdersInRange(from, to);
 
-  // previous year for growth
-  const prevFrom = `${year - 1}-01-01T00:00:00.000Z`;
-  const prevTo = `${year - 1}-12-31T23:59:59.999Z`;
+  // Año anterior para el crecimiento interanual.
+  const prevFrom = `${year - 1}-01-01T03:00:00.000Z`;
+  const prevTo = `${year}-01-01T02:59:59.999Z`;
   const prevRows = await fetchOrdersInRange(prevFrom, prevTo);
 
-  const byMonth = new Map<string, { orders: number; revenue: number; collected: number; pending: number }>();
+  const byMonth = new Map<
+    string,
+    { orders: number; revenue: number; collected: number; pending: number }
+  >();
   for (let m = 1; m <= 12; m++) {
     const k = `${year}-${String(m).padStart(2, "0")}`;
     byMonth.set(k, { orders: 0, revenue: 0, collected: 0, pending: 0 });
   }
   for (const o of rows) {
-    if (o.fulfillment_status === "cancelled") continue;
-    const k = o.created_at.slice(0, 7);
+    if (!isValidSale(o)) continue;
+    const k = artDayKey(o.created_at).slice(0, 7);
     const e = byMonth.get(k);
     if (!e) continue;
     e.orders += 1;
@@ -236,12 +323,19 @@ export async function getMonthly(year: number): Promise<{ rows: MonthlyRow[]; be
 
   const best = result.reduce((a, b) => (b.revenue > a.revenue ? b : a), result[0]);
   const bestMonth = best && best.revenue > 0 ? best.month : null;
-  const totalRevenue = centsToPesos(result.reduce((a, r) => a + r.revenue * 100, 0));
-  const curYearRevenue = result.reduce((a, r) => a + r.revenue, 0) * 100;
-  const prevYearRevenue = prevRows.filter((o) => o.fulfillment_status !== "cancelled").reduce((a: number, o: any) => a + (o.total_cents ?? 0), 0);
-  const growth = prevYearRevenue > 0 ? ((curYearRevenue - prevYearRevenue) / prevYearRevenue) * 100 : 0;
+  const totalCents = Array.from(byMonth.values()).reduce((a, e) => a + e.revenue, 0);
+  const prevYearRevenue = prevRows
+    .filter(isValidSale)
+    .reduce((a: number, o: any) => a + (o.total_cents ?? 0), 0);
+  const growth =
+    prevYearRevenue > 0 ? ((totalCents - prevYearRevenue) / prevYearRevenue) * 100 : 0;
 
-  return { rows: result, bestMonth, totalRevenue, growthVsPrevYear: growth };
+  return {
+    rows: result,
+    bestMonth,
+    totalRevenue: centsToPesos(totalCents),
+    growthVsPrevYear: growth,
+  };
 }
 
 export interface ProductRanking {
@@ -252,21 +346,49 @@ export interface ProductRanking {
   unitsSold: number;
   orderCount: number;
   revenue: number; // pesos
-  share: number; // % of total revenue
+  share: number; // % del ingreso por productos
 }
 
-export async function getProductRanking(from: string, to: string): Promise<{ top: ProductRanking[]; least: ProductRanking[]; noSales: string[]; topRevenue: ProductRanking[] }> {
+export async function getProductRanking(
+  from: string,
+  to: string
+): Promise<{
+  top: ProductRanking[];
+  least: ProductRanking[];
+  noSales: string[];
+  topRevenue: ProductRanking[];
+  all: ProductRanking[];
+}> {
   const orders = await fetchOrdersInRange(from, to);
-  const valid = orders.filter((o) => o.fulfillment_status !== "cancelled");
+  const valid = orders.filter(isValidSale);
 
-  const agg = new Map<string, { name: string; brandName: string; imageUrl: string | null; units: number; orders: Set<string>; revenue: number }>();
+  const agg = new Map<
+    string,
+    {
+      name: string;
+      brandName: string;
+      imageUrl: string | null;
+      units: number;
+      orders: Set<string>;
+      revenue: number;
+    }
+  >();
   for (const o of valid) {
     for (const it of o.order_items ?? []) {
-      const e = agg.get(it.product_id) ?? { name: it.name, brandName: it.brand_name, imageUrl: it.image_url, units: 0, orders: new Set(), revenue: 0 };
+      const e =
+        agg.get(it.product_id) ?? {
+          name: it.name,
+          brandName: it.brand_name,
+          imageUrl: it.image_url ?? null,
+          units: 0,
+          orders: new Set<string>(),
+          revenue: 0,
+        };
       e.units += it.quantity;
       e.orders.add(o.id);
       e.revenue += it.line_total_cents ?? 0;
       if (!e.name) e.name = it.name;
+      if (!e.imageUrl) e.imageUrl = it.image_url ?? null;
       agg.set(it.product_id, e);
     }
   }
@@ -286,14 +408,21 @@ export async function getProductRanking(from: string, to: string): Promise<{ top
   const top = [...ranking].sort((a, b) => b.unitsSold - a.unitsSold).slice(0, 10);
   const least = [...ranking].sort((a, b) => a.unitsSold - b.unitsSold).slice(0, 10);
   const topRevenue = [...ranking].sort((a, b) => b.revenue - a.revenue).slice(0, 10);
+  // Ranking completo (todos los productos con ventas), ordenado por unidades.
+  const all = [...ranking].sort((a, b) => b.unitsSold - a.unitsSold);
 
-  // Productos sin ventas: todos los activos menos los que aparecen
+  // Productos sin ventas: todos los activos menos los que aparecen.
   const admin = getSupabaseAdmin();
-  const { data: allProducts } = await admin.from("products").select("id, name, is_active").eq("is_active", true);
+  const { data: allProducts } = await admin
+    .from("products")
+    .select("id, name, is_active")
+    .eq("is_active", true);
   const soldIds = new Set(agg.keys());
-  const noSales = (allProducts ?? []).filter((p: any) => !soldIds.has(p.id)).map((p: any) => p.name);
+  const noSales = (allProducts ?? [])
+    .filter((p: any) => !soldIds.has(p.id))
+    .map((p: any) => p.name);
 
-  return { top, least, noSales, topRevenue };
+  return { top, least, noSales, topRevenue, all };
 }
 
 export interface PaymentMethodRow {
@@ -303,9 +432,14 @@ export interface PaymentMethodRow {
   share: number;
 }
 
-export async function getPaymentMethods(from: string, to: string): Promise<PaymentMethodRow[]> {
+export async function getPaymentMethods(
+  from: string,
+  to: string
+): Promise<PaymentMethodRow[]> {
   const orders = await fetchOrdersInRange(from, to);
-  const paid = orders.filter((o) => o.payment_status === "paid");
+  const paid = orders.filter(
+    (o) => isValidSale(o) && o.payment_status === "paid"
+  );
   const total = paid.reduce((a, o) => a + (o.total_cents ?? 0), 0);
   const agg = new Map<string, { count: number; collected: number }>();
   for (const o of paid) {
@@ -323,14 +457,21 @@ export async function getPaymentMethods(from: string, to: string): Promise<Payme
   }));
 }
 
-export async function getWeekday(from: string, to: string): Promise<{ day: number; label: string; orders: number; revenue: number }[]> {
+export async function getWeekday(
+  from: string,
+  to: string
+): Promise<{ day: number; label: string; orders: number; revenue: number }[]> {
   const orders = await fetchOrdersInRange(from, to);
-  const valid = orders.filter((o) => o.fulfillment_status !== "cancelled");
+  const valid = orders.filter(isValidSale);
   const labels = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
-  const agg = Array.from({ length: 7 }, (_, i) => ({ day: i, label: labels[i], orders: 0, revenue: 0 }));
+  const agg = Array.from({ length: 7 }, (_, i) => ({
+    day: i,
+    label: labels[i],
+    orders: 0,
+    revenue: 0,
+  }));
   for (const o of valid) {
-    const d = new Date(o.created_at);
-    const day = d.getUTCDay();
+    const day = artDate(o.created_at).getUTCDay();
     agg[day].orders += 1;
     agg[day].revenue += o.total_cents ?? 0;
   }
@@ -348,7 +489,10 @@ export async function getRecentActivity(limit = 20): Promise<any[]> {
 
   // Resolver order_number
   const orderIds = Array.from(new Set((data ?? []).map((r: any) => r.order_id)));
-  const { data: orders } = await admin.from("orders").select("id, order_number, customer_name").in("id", orderIds);
+  const { data: orders } = await admin
+    .from("orders")
+    .select("id, order_number, customer_name")
+    .in("id", orderIds);
   const byId = new Map((orders ?? []).map((o: any) => [o.id, o]));
   return (data ?? []).map((r: any) => ({
     ...r,
@@ -368,17 +512,35 @@ export async function getAlerts(): Promise<{
   const admin = getSupabaseAdmin();
   const { data: orders } = await admin
     .from("orders")
-    .select("id, order_number, customer_name, customer_phone, payment_status, shipping_status, shipping_tracking_code, created_at, total_cents")
+    .select(
+      "id, order_number, customer_name, customer_phone, payment_status, shipping_status, shipping_tracking_code, created_at, total_cents, fulfillment_status"
+    )
     .neq("fulfillment_status", "cancelled")
     .order("created_at", { ascending: false })
     .limit(200);
 
-  const pendingPayment = (orders ?? []).filter((o: any) => o.payment_status === "pending" || o.payment_status === "partial");
-  const paidNotDispatched = (orders ?? []).filter((o: any) => o.payment_status === "paid" && (o.shipping_status === "sin_preparar" || o.shipping_status === "preparando"));
-  const noTracking = (orders ?? []).filter((o: any) => (o.shipping_status === "despachado" || o.shipping_status === "en_transito") && !o.shipping_tracking_code);
-  const shippingProblems = (orders ?? []).filter((o: any) => o.shipping_status === "problema");
+  // Solo ventas válidas: un pedido expirado/reembolsado no es una alerta de cobro.
+  const active = (orders ?? []).filter(isValidSale);
 
-  const { data: products } = await admin.from("products").select("id, name, stock, is_active").eq("is_active", true);
+  const pendingPayment = active.filter(
+    (o: any) => o.payment_status === "pending" || o.payment_status === "partial"
+  );
+  const paidNotDispatched = active.filter(
+    (o: any) =>
+      o.payment_status === "paid" &&
+      (o.shipping_status === "sin_preparar" || o.shipping_status === "preparando")
+  );
+  const noTracking = active.filter(
+    (o: any) =>
+      (o.shipping_status === "despachado" || o.shipping_status === "en_transito") &&
+      !o.shipping_tracking_code
+  );
+  const shippingProblems = active.filter((o: any) => o.shipping_status === "problema");
+
+  const { data: products } = await admin
+    .from("products")
+    .select("id, name, stock, is_active")
+    .eq("is_active", true);
   const lowStock = (products ?? []).filter((p: any) => p.stock > 0 && p.stock <= 5);
   const outOfStock = (products ?? []).filter((p: any) => p.stock === 0);
 
@@ -386,42 +548,61 @@ export async function getAlerts(): Promise<{
 }
 
 export interface Profitability {
-  revenue: number; // pesos
-  cost: number; // pesos
-  grossProfit: number; // pesos
+  /** Facturación cobrada de productos (subtotal, sin envío) de pedidos con costo completo. */
+  revenue: number;
+  /** Envío cobrado en esos pedidos (informativo; no se descuenta su costo). */
+  shippingRevenue: number;
+  cost: number;
+  grossProfit: number;
   margin: number; // %
   hasCostData: boolean;
+  /** Pedidos cobrados (payment_status = paid) en el período. */
+  ordersTotal: number;
   ordersWithCost: number;
   ordersWithoutCost: number;
+  /** % de pedidos cobrados con costo completo. */
+  coveragePct: number;
 }
 
-export async function getProfitability(from: string, to: string): Promise<Profitability> {
+export async function getProfitability(
+  from: string,
+  to: string
+): Promise<Profitability> {
   const orders = await fetchOrdersInRange(from, to);
-  const valid = orders.filter((o) => o.fulfillment_status !== "cancelled");
+  // La rentabilidad se calcula sobre ventas COBRADAS: un pedido pendiente
+  // todavía no es utilidad realizada. Los cancelados/reembolsados ya quedan
+  // fuera por isValidSale.
+  const paid = orders.filter(
+    (o) => isValidSale(o) && o.payment_status === "paid"
+  );
 
   let revenue = 0;
+  let shippingRevenue = 0;
   let cost = 0;
-  let hasCostData = false;
   let ordersWithCost = 0;
   let ordersWithoutCost = 0;
 
-  for (const o of valid) {
-    revenue += o.total_cents ?? 0;
-    let orderHasCost = true;
-    let orderCost = 0;
-    for (const it of o.order_items ?? []) {
-      if (it.cost_cents == null) {
-        orderHasCost = false;
-      } else {
-        hasCostData = true;
-        orderCost += (it.cost_cents ?? 0) * (it.quantity ?? 0);
-      }
-    }
-    if (orderHasCost && (o.order_items ?? []).length > 0) {
-      cost += orderCost;
-      ordersWithCost += 1;
-    } else {
+  for (const o of paid) {
+    const items = o.order_items ?? [];
+    const fullyCosted =
+      items.length > 0 && items.every((it: any) => it.cost_cents != null);
+
+    if (!fullyCosted) {
+      // Si falta el costo de un solo ítem, el pedido NO entra ni en facturación
+      // ni en costo: sumar solo una parte sobrestimaría la ganancia.
       ordersWithoutCost += 1;
+      continue;
+    }
+
+    ordersWithCost += 1;
+    // productRevenue = total - envío (equivale al subtotal, ya con descuentos).
+    revenue += Math.max(
+      0,
+      (o.total_cents ?? 0) - (o.shipping_cents ?? 0)
+    );
+    shippingRevenue += o.shipping_cents ?? 0;
+    for (const it of items) {
+      cost += (it.cost_cents ?? 0) * (it.quantity ?? 0);
     }
   }
 
@@ -430,11 +611,14 @@ export async function getProfitability(from: string, to: string): Promise<Profit
 
   return {
     revenue: centsToPesos(revenue),
+    shippingRevenue: centsToPesos(shippingRevenue),
     cost: centsToPesos(cost),
     grossProfit: centsToPesos(grossProfit),
     margin,
-    hasCostData,
+    hasCostData: ordersWithCost > 0,
+    ordersTotal: paid.length,
     ordersWithCost,
     ordersWithoutCost,
+    coveragePct: paid.length > 0 ? (ordersWithCost / paid.length) * 100 : 0,
   };
 }

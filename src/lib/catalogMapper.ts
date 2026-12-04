@@ -78,6 +78,8 @@ export interface ProductRow {
   long_description: string | null;
   price_cents: number;
   previous_price_cents: number | null;
+  /** Costo de adquisición (migración 0010). NULL = sin costo registrado. */
+  cost_cents?: number | null;
   discount: number | null;
   images: string[];
   size: string | null;
@@ -185,6 +187,7 @@ export function productRowToProduct(
     description: row.description ?? "",
     longDescription: row.long_description ?? undefined,
     price: centsToArs(row.price_cents) ?? 0,
+    cost: centsToArs(row.cost_cents),
     previousPrice: centsToArs(row.previous_price_cents),
     discount: row.discount ?? undefined,
     images: row.images ?? [],

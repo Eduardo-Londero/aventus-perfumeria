@@ -12,6 +12,12 @@ export interface Product {
   description: string;
   longDescription?: string;
   price: number;
+  /**
+   * Costo de adquisición en pesos (opcional). Lo usa el dashboard para
+   * calcular rentabilidad; si falta, el pedido se excluye del margen.
+   * `null` se usa en el formulario para borrar un costo existente.
+   */
+  cost?: number | null;
   previousPrice?: number;
   discount?: number;
   images: string[];

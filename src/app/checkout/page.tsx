@@ -13,12 +13,20 @@ import { useAuth } from "@/context/AuthContext";
 import { formatPrice, generateWhatsAppUrl } from "@/config/site";
 import { computeShipping, computeSubtotal, findStockIssues } from "@/lib/pricing";
 import { dbProducts, onBackendReady } from "@/lib/db";
-import { hasSupabasePublicConfig } from "@/lib/supabaseClient";
+import { hasSupabasePublicConfig, getSupabase } from "@/lib/supabaseClient";
 import { listAddresses, type Address } from "@/lib/addresses";
 import type { ShippingQuote } from "@/lib/shipping";
 
 
 import type { Product } from "@/types";
+
+/** Etiqueta legible del medio de pago (mercado_pago, transferencia, efectivo). */
+function paymentLabel(method: string): string {
+  if (method === "mercado_pago") return "Mercado Pago";
+  if (method === "transferencia") return "Transferencia bancaria";
+  if (method === "efectivo") return "Efectivo en el local";
+  return method || "—";
+}
 
 export default function CheckoutPage() {
   const router = useRouter();
@@ -79,27 +87,48 @@ export default function CheckoutPage() {
     let cancelled = false;
     setShippingLoading(true);
     setShippingError(null);
+    // Peso del paquete: peso real por producto si el catálogo lo provee; 500g
+    // por unidad por defecto. Valor declarado = subtotal del carrito.
+    const cartWeightGrams =
+      items.reduce(
+        (sum, it) =>
+          sum +
+          ((it.product as { weightGrams?: number } | undefined)?.weightGrams ?? 500) *
+            (it.quantity || 1),
+        0
+      ) || 500;
+    const cartSubtotal = items.reduce(
+      (sum, it) => sum + (it.product?.price ?? 0) * (it.quantity || 1),
+      0
+    );
     fetch("/api/shipping/quote", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ postalCode: cp, weightGrams: 500 }),
+      body: JSON.stringify({
+        postalCode: cp,
+        weightGrams: cartWeightGrams,
+        declaredValue: cartSubtotal,
+      }),
     })
       .then((r) => r.json())
       .then((data) => {
         if (cancelled) return;
         if (data.ok && Array.isArray(data.quotes)) {
           setShippingOptions(data.quotes);
-          if (data.quotes.length > 0 && !selectedShipping) {
-            setSelectedShipping(data.quotes[0].provider + "|" + data.quotes[0].service);
-          }
+          // Asegurar que `selectedShipping` sea una clave válida (no quedar
+          // sin selección → $0 por error). Si no hay tarifas, limpiar.
+          const keys = data.quotes.map((q: ShippingQuote) => q.provider + "|" + q.service);
+          setSelectedShipping((prev) => (keys.includes(prev) ? prev : keys[0] ?? ""));
         } else {
           setShippingOptions([]);
+          setSelectedShipping("");
           setShippingError(data?.message || "No se pudo cotizar el envío.");
         }
       })
       .catch(() => {
         if (!cancelled) {
           setShippingOptions([]);
+          setSelectedShipping("");
           setShippingError("No se pudo cotizar el envío.");
         }
       })
@@ -182,18 +211,18 @@ export default function CheckoutPage() {
   }, [items, catalogVersion]);
 
   const subtotal = validated.subtotal;
-  // Costo de envío: si hay cotización seleccionada, usar su precio;
-  // si no, caer en el costo fijo configurado (retiro = 0).
+  // Costo de envío: si hay cotización seleccionada, usar su precio; si no,
+  // usar la primera tarifa disponible; si no hay tarifas, caer en el costo
+  // fijo configurado. Bug corregido: antes, si había opciones pero ninguna
+  // seleccionada, el envío quedaba en $0.
   const selectedQuote = shippingOptions.find(
     (q) => q.provider + "|" + q.service === selectedShipping
   );
   const shippingCost =
     form.deliveryMethod === "envio"
-      ? selectedQuote
-        ? selectedQuote.price
-        : shippingOptions.length === 0
-        ? computeShipping(subtotal, "envio")
-        : 0
+      ? selectedQuote?.price ??
+        shippingOptions[0]?.price ??
+        computeShipping(subtotal, "envio")
       : 0;
   const envioOptionCost =
     shippingOptions.length > 0 ? shippingOptions[0].price : computeShipping(subtotal, "envio");
@@ -315,16 +344,19 @@ export default function CheckoutPage() {
     // Si el pago es por Mercado Pago, redirigir al checkout hospedado.
     if (form.paymentMethod === "mercado_pago") {
       try {
+        // Link de pago automático. Requerido `Authorization` (Supabase JWT) y
+        // dueño del pedido; el backend re-lee el total real y no confía precios.
+        const supabase = getSupabase();
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData.session?.access_token;
         const res = await fetch("/api/mercadopago/preferences", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
           body: JSON.stringify({
             orderNumber: order.id,
-            items: orderItems.map((it) => ({
-              id: it.productId,
-              title: it.name,
-              quantity: it.quantity,
-            })),
             payerEmail: form.email,
           }),
         });
@@ -365,7 +397,7 @@ ${itemsMessage}
 
 Total: ${formatPrice(total)}
 Modalidad: ${form.deliveryMethod === "envio" ? "Envío a domicilio" : "Retiro en local"}
-Pago: ${form.paymentMethod === "transferencia" ? "Transferencia bancaria" : "Efectivo en el local"}`;
+Pago: ${paymentLabel(form.paymentMethod)}`;
 
     // Abrir WhatsApp
     const whatsappUrl = generateWhatsAppUrl(whatsappMessage);
@@ -414,7 +446,7 @@ Pago: ${form.paymentMethod === "transferencia" ? "Transferencia bancaria" : "Efe
           </div>
           <div className="space-y-2 text-sm text-charcoal-600 mb-8">
             <p><span className="font-medium">Modalidad:</span> {isDelivery ? "Envío a domicilio" : "Retiro en local"}</p>
-            <p><span className="font-medium">Pago:</span> {form.paymentMethod === "transferencia" ? "Transferencia bancaria" : "Efectivo en el local"}</p>
+            <p><span className="font-medium">Pago:</span> {paymentLabel(form.paymentMethod)}</p>
             <p><span className="font-medium">Total:</span> {formatPrice(total)}</p>
           </div>
           <div className="flex flex-col sm:flex-row gap-4 justify-center">
@@ -619,7 +651,7 @@ Pago: ${form.paymentMethod === "transferencia" ? "Transferencia bancaria" : "Efe
           {/* Payment method */}
             <div className="bg-white border border-charcoal-100 p-6">
               <h2 className="font-serif text-xl text-charcoal-900 mb-6">Método de pago</h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3">
                 <label className={`flex items-center gap-3 p-4 border cursor-pointer min-w-0 overflow-hidden ${form.paymentMethod === "transferencia" ? "border-gold-500 bg-gold-50" : "border-charcoal-200"}`}>
                   <input type="radio" name="paymentMethod" value="transferencia" checked={form.paymentMethod === "transferencia"} onChange={handleChange} className="accent-gold-600 shrink-0" />
                   <div className="min-w-0">

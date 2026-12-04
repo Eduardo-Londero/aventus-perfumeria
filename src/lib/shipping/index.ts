@@ -1,11 +1,13 @@
 import { andreaniProvider } from "./andreani";
-import { correoArgentinoProvider } from "./correoArgentino";
 import type { ShippingAddress, PackageInfo, ShippingQuote, ShippingQuoteResult } from "./types";
 
 export * from "./types";
 export * from "./config";
 
-export const shippingProviders = [andreaniProvider, correoArgentinoProvider];
+// Correo Argentino fue eliminado: el único transportista es Andreani.
+// `retiro_local` no es un `ShippingProvider`; es una opción de entrega del
+// checkout y su flag vive en `shipping_settings`.
+export const shippingProviders = [andreaniProvider];
 
 export function getShippingProviderStatus() {
   return shippingProviders.map((p) => ({

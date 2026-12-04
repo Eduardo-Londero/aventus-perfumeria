@@ -46,6 +46,21 @@ function mondayOf(key: string): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** Rango del período para filtros por día/mes/año de las secciones individuales. */
+function rangeForPeriod(period: "day" | "month" | "year"): { from: string; to: string; label: string } {
+  if (period === "day") return computeRange("today", "", "");
+  if (period === "month") return computeRange("thisMonth", "", "");
+  return computeRange("thisYear", "", "");
+}
+
+/** Etiqueta corta y legible según el bucket: día/semana → DD/MM, mes → MM/AAAA, año → AAAA. */
+function bucketLabel(key: string): string {
+  const parts = key.split("-");
+  if (parts.length === 1) return parts[0];
+  if (parts.length === 2) return `${parts[1]}/${parts[0]}`;
+  return `${parts[2]}/${parts[1]}`;
+}
+
 function firstOfMonth(key: string): string {
   return key.slice(0, 7) + "-01";
 }
@@ -174,12 +189,15 @@ interface Alerts {
 
 interface Profitability {
   revenue: number;
+  shippingRevenue: number;
   cost: number;
   grossProfit: number;
   margin: number;
   hasCostData: boolean;
+  ordersTotal: number;
   ordersWithCost: number;
   ordersWithoutCost: number;
+  coveragePct: number;
 }
 
 export default function AdminDashboard() {
@@ -198,15 +216,24 @@ export default function AdminDashboard() {
   const [kpis, setKpis] = useState<Kpis | null>(null);
   const [series, setSeries] = useState<SeriesPoint[]>([]);
   const [monthly, setMonthly] = useState<{ rows: MonthlyRow[]; bestMonth: string | null; totalRevenue: number; growthVsPrevYear: number } | null>(null);
-  const [productsRank, setProductsRank] = useState<{ top: ProductRank[]; least: ProductRank[]; noSales: string[]; topRevenue: ProductRank[] } | null>(null);
+  const [productsRank, setProductsRank] = useState<{ top: ProductRank[]; least: ProductRank[]; noSales: string[]; topRevenue: ProductRank[]; all: ProductRank[] } | null>(null);
   const [payments, setPayments] = useState<PaymentRow[]>([]);
   const [weekday, setWeekday] = useState<WeekdayRow[]>([]);
+  // Filtros por sección (independientes del período global del dashboard).
+  const [rankingPeriod, setRankingPeriod] = useState<"day" | "month" | "year">("month");
+  const [rankingMode, setRankingMode] = useState<"top" | "least">("top");
+  const [rankingView, setRankingView] = useState<"top10" | "all">("top10");
+  const [paymentPeriod, setPaymentPeriod] = useState<"day" | "month" | "year">("month");
+  const [weekdayPeriod, setWeekdayPeriod] = useState<"month" | "year">("year");
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [alerts, setAlerts] = useState<Alerts | null>(null);
   const [profitability, setProfitability] = useState<Profitability | null>(null);
   const [loading, setLoading] = useState(true);
 
   const range = useMemo(() => computeRange(preset, customFrom, customTo), [preset, customFrom, customTo]);
+  const rankingRange = useMemo(() => rangeForPeriod(rankingPeriod), [rankingPeriod]);
+  const paymentRange = useMemo(() => rangeForPeriod(paymentPeriod), [paymentPeriod]);
+  const weekdayRange = useMemo(() => rangeForPeriod(weekdayPeriod), [weekdayPeriod]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -215,9 +242,9 @@ export default function AdminDashboard() {
       const [k, s, p, pay, wd, act, al, prof] = await Promise.all([
         fetch(qs()).then((r) => r.json()),
         fetch(qs(`&granularity=${granularity}`) + "&section=series").then((r) => r.json()),
-        fetch(`/api/admin/dashboard?section=products&from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`).then((r) => r.json()),
-        fetch(`/api/admin/dashboard?section=payments&from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`).then((r) => r.json()),
-        fetch(`/api/admin/dashboard?section=weekday&from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`).then((r) => r.json()),
+        fetch(`/api/admin/dashboard?section=products&from=${encodeURIComponent(rankingRange.from)}&to=${encodeURIComponent(rankingRange.to)}`).then((r) => r.json()),
+        fetch(`/api/admin/dashboard?section=payments&from=${encodeURIComponent(paymentRange.from)}&to=${encodeURIComponent(paymentRange.to)}`).then((r) => r.json()),
+        fetch(`/api/admin/dashboard?section=weekday&from=${encodeURIComponent(weekdayRange.from)}&to=${encodeURIComponent(weekdayRange.to)}`).then((r) => r.json()),
         fetch(`/api/admin/dashboard?section=activity`).then((r) => r.json()),
         fetch(`/api/admin/dashboard?section=alerts`).then((r) => r.json()),
         fetch(`/api/admin/dashboard?section=profitability&from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`).then((r) => r.json()),
@@ -240,7 +267,7 @@ export default function AdminDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [range, granularity, year, showToast]);
+  }, [range, granularity, year, rankingRange, paymentRange, weekdayRange, showToast]);
 
   useEffect(() => {
     load();
@@ -326,12 +353,12 @@ export default function AdminDashboard() {
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 mb-6">
           <h3 className="font-semibold text-amber-900 mb-2">Alertas y tareas pendientes</h3>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-sm">
-            {alerts.pendingPayment.length > 0 && <AlertLink href="/admin/pedidos" label={`${alerts.pendingPayment.length} pedidos pendientes de pago`} />}
-            {alerts.paidNotDispatched.length > 0 && <AlertLink href="/admin/pedidos" label={`${alerts.paidNotDispatched.length} pagados sin despachar`} />}
-            {alerts.noTracking.length > 0 && <AlertLink href="/admin/pedidos?noTracking=1" label={`${alerts.noTracking.length} despachados sin tracking`} />}
-            {alerts.shippingProblems.length > 0 && <AlertLink href="/admin/pedidos" label={`${alerts.shippingProblems.length} problemas de envío`} />}
-            {alerts.outOfStock.length > 0 && <AlertLink href="/admin/productos" label={`${alerts.outOfStock.length} productos sin stock`} />}
-            {alerts.lowStock.length > 0 && <AlertLink href="/admin/productos" label={`${alerts.lowStock.length} productos con stock bajo`} />}
+            {alerts.pendingPayment.length > 0 && <AlertLink href="/admin/pedidos?alert=pendingPayment" label={`${alerts.pendingPayment.length} pedidos pendientes de pago`} />}
+            {alerts.paidNotDispatched.length > 0 && <AlertLink href="/admin/pedidos?alert=paidNotDispatched" label={`${alerts.paidNotDispatched.length} pagados sin despachar`} />}
+            {alerts.noTracking.length > 0 && <AlertLink href="/admin/pedidos?alert=noTracking" label={`${alerts.noTracking.length} despachados sin tracking`} />}
+            {alerts.shippingProblems.length > 0 && <AlertLink href="/admin/pedidos?alert=shippingProblems" label={`${alerts.shippingProblems.length} problemas de envío`} />}
+            {alerts.outOfStock.length > 0 && <AlertLink href="/admin/productos?stock=out" label={`${alerts.outOfStock.length} productos sin stock`} />}
+            {alerts.lowStock.length > 0 && <AlertLink href="/admin/productos?stock=low" label={`${alerts.lowStock.length} productos con stock bajo`} />}
           </div>
         </div>
       ) : null}
@@ -351,7 +378,8 @@ export default function AdminDashboard() {
             <button onClick={() => setChartType("line")} className={`px-2 py-1 text-xs rounded ${chartType === "line" ? "bg-gold-600 text-white" : "border border-gray-300"}`}>Línea</button>
           </div>
         </div>
-        {series.length === 0 ? (
+        {series.length === 0 ||
+        series.every((s) => s.revenue === 0 && s.prevRevenue === 0) ? (
           <p className="text-sm text-gray-500 text-center py-8">Sin datos en el período.</p>
         ) : chartType === "bar" ? (
           <div className="overflow-x-auto">
@@ -363,7 +391,7 @@ export default function AdminDashboard() {
                     style={{ height: `${Math.max(2, (s.revenue / maxSeries) * 100)}%` }}
                     title={`${s.key}: ${formatPrice(s.revenue)} · ${s.orders} pedido(s)`}
                   />
-                  <span className="text-[9px] text-gray-400 mt-1 truncate w-full text-center">{s.key.slice(-5)}</span>
+                  <span className="text-[9px] text-gray-400 mt-1 truncate w-full text-center">{bucketLabel(s.key)}</span>
                 </div>
               ))}
             </div>
@@ -425,9 +453,9 @@ export default function AdminDashboard() {
             <div className="flex justify-between text-[9px] text-gray-400 mt-1">
               {series.length > 0 && (
                 <>
-                  <span>{series[0].key.slice(-5)}</span>
-                  {series.length > 2 && <span>{series[Math.floor(series.length / 2)].key.slice(-5)}</span>}
-                  <span>{series[series.length - 1].key.slice(-5)}</span>
+                  <span>{bucketLabel(series[0].key)}</span>
+                  {series.length > 2 && <span>{bucketLabel(series[Math.floor(series.length / 2)].key)}</span>}
+                  <span>{bucketLabel(series[series.length - 1].key)}</span>
                 </>
               )}
             </div>
@@ -451,7 +479,7 @@ export default function AdminDashboard() {
         {monthly && (
           <>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4 text-sm">
-              <div><p className="text-xs text-gray-500">Mejor mes</p><p className="font-semibold">{monthly.bestMonth || "-"}</p></div>
+              <div><p className="text-xs text-gray-500">Mejor mes</p><p className="font-semibold">{monthly.bestMonth ? bucketLabel(monthly.bestMonth) : "-"}</p></div>
               <div><p className="text-xs text-gray-500">Total año</p><p className="font-semibold">{formatPrice(monthly.totalRevenue)}</p></div>
               <div><p className="text-xs text-gray-500">Crecimiento vs año anterior</p><p className={`font-semibold ${monthly.growthVsPrevYear >= 0 ? "text-green-600" : "text-red-600"}`}>{monthly.growthVsPrevYear.toFixed(1)}%</p></div>
             </div>
@@ -471,7 +499,7 @@ export default function AdminDashboard() {
                 <tbody className="divide-y divide-gray-100">
                   {monthly.rows.map((r) => (
                     <tr key={r.month} className={r.revenue > 0 ? "" : "text-gray-400"}>
-                      <td className="px-3 py-2">{r.month}</td>
+                      <td className="px-3 py-2">{bucketLabel(r.month)}</td>
                       <td className="px-3 py-2 text-right">{r.orders}</td>
                       <td className="px-3 py-2 text-right">{formatPrice(r.revenue)}</td>
                       <td className="px-3 py-2 text-right">{formatPrice(r.collected)}</td>
@@ -485,6 +513,15 @@ export default function AdminDashboard() {
                 </tbody>
               </table>
             </div>
+            {/* Leyenda de qué significa cada columna */}
+            <p className="text-xs text-gray-500 mt-4 leading-relaxed">
+              <span className="font-medium">Pedidos</span>: pedidos válidos en el mes (no cancelados, no expirados, no rechazados, no reembolsados).{" "}
+              <span className="font-medium">Facturación</span>: suma del total (productos + envío − descuentos) de esos pedidos.{" "}
+              <span className="font-medium">Cobrado</span>: suma del total de los pedidos con pago <span className="font-medium">paid</span>.{" "}
+              <span className="font-medium">Pend. cobro</span>: facturación − cobrado.{" "}
+              <span className="font-medium">Ticket prom.</span>: facturación ÷ pedidos.{" "}
+              <span className="font-medium">Var %</span>: variación porcentual de facturación respecto al mes anterior.
+            </p>
           </>
         )}
       </div>
@@ -493,29 +530,67 @@ export default function AdminDashboard() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
         {/* Top productos */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
-          <h3 className="text-lg font-semibold text-gray-900 mb-4">Productos más vendidos</h3>
-          {!productsRank || productsRank.top.length === 0 ? (
-            <p className="text-sm text-gray-500">Sin ventas en el período.</p>
-          ) : (
-            <div className="space-y-3">
-              {productsRank.top.map((p, i) => (
-                <div key={p.productId} className="flex items-center gap-3">
-                  <span className="text-xs text-gray-400 w-5">{i + 1}</span>
-                  <div className="relative w-10 h-12 bg-gray-100 flex-shrink-0 overflow-hidden">
-                    {p.imageUrl && <Image src={p.imageUrl} alt={p.name} fill className="object-cover" sizes="40px" />}
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <h3 className="text-lg font-semibold text-gray-900">
+              {rankingMode === "least" ? "Productos menos vendidos" : "Productos más vendidos"}
+            </h3>
+          </div>
+          <p className="text-[10px] text-gray-400 -mt-1 mb-3">Ingresos de productos (sin envío).</p>
+          {/* Filtros de ranking */}
+          <div className="flex flex-wrap items-center gap-2 mb-3 text-xs">
+            <label className="flex items-center gap-1">
+              Período
+              <select className="px-2 py-1 border border-gray-300 rounded" value={rankingPeriod} onChange={(e) => setRankingPeriod(e.target.value as "day" | "month" | "year")}>
+                <option value="day">Día</option>
+                <option value="month">Mes</option>
+                <option value="year">Año</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-1">
+              Orden
+              <select className="px-2 py-1 border border-gray-300 rounded" value={rankingMode} onChange={(e) => setRankingMode(e.target.value as "top" | "least")}>
+                <option value="top">Más vendidos</option>
+                <option value="least">Menos vendidos</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-1">
+              Ver
+              <select className="px-2 py-1 border border-gray-300 rounded" value={rankingView} onChange={(e) => setRankingView(e.target.value as "top10" | "all")}>
+                <option value="top10">Top 10</option>
+                <option value="all">Todos</option>
+              </select>
+            </label>
+          </div>
+          {(() => {
+            const all = productsRank?.all ?? [];
+            const sorted = rankingMode === "least"
+              ? [...all].sort((a, b) => a.unitsSold - b.unitsSold)
+              : all;
+            const rows = rankingView === "all" ? sorted : sorted.slice(0, 10);
+            if (rows.length === 0) {
+              return <p className="text-sm text-gray-500">Sin ventas en el período.</p>;
+            }
+            return (
+              <div className="space-y-3 max-h-96 overflow-y-auto">
+                {rows.map((p, i) => (
+                  <div key={p.productId} className="flex items-center gap-3">
+                    <span className="text-xs text-gray-400 w-5">{i + 1}</span>
+                    <div className="relative w-10 h-12 bg-gray-100 flex-shrink-0 overflow-hidden">
+                      {p.imageUrl && <Image src={p.imageUrl} alt={p.name} fill className="object-cover" sizes="40px" />}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm font-medium text-gray-900 truncate">{p.name}</p>
+                      <p className="text-xs text-gray-500">{p.brandName} · {p.unitsSold} u. · {p.orderCount} pedidos</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-sm font-medium">{formatPrice(p.revenue)}</p>
+                      <p className="text-xs text-gray-400">{p.share.toFixed(1)}%</p>
+                    </div>
                   </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium text-gray-900 truncate">{p.name}</p>
-                    <p className="text-xs text-gray-500">{p.brandName} · {p.unitsSold} u. · {p.orderCount} pedidos</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-sm font-medium">{formatPrice(p.revenue)}</p>
-                    <p className="text-xs text-gray-400">{p.share.toFixed(1)}%</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+                ))}
+              </div>
+            );
+          })()}
           {productsRank && productsRank.noSales.length > 0 && (
             <p className="text-xs text-gray-400 mt-4">
               {productsRank.noSales.length} producto(s) sin ventas en el período.
@@ -525,7 +600,15 @@ export default function AdminDashboard() {
 
         {/* Métodos de pago */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
-          <h3 className="text-lg font-semibold text-gray-900 mb-4">Métodos de pago (cobrados)</h3>
+          <h3 className="text-lg font-semibold text-gray-900 mb-2">Métodos de pago (cobrados)</h3>
+          <label className="flex items-center gap-1 text-xs mb-3">
+            Período
+            <select className="px-2 py-1 border border-gray-300 rounded" value={paymentPeriod} onChange={(e) => setPaymentPeriod(e.target.value as "day" | "month" | "year")}>
+              <option value="day">Día</option>
+              <option value="month">Mes</option>
+              <option value="year">Año</option>
+            </select>
+          </label>
           {payments.length === 0 ? (
             <p className="text-sm text-gray-500">Sin pagos confirmados.</p>
           ) : (
@@ -549,7 +632,14 @@ export default function AdminDashboard() {
 
       {/* Ventas por día de la semana */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 mb-6">
-        <h3 className="text-lg font-semibold text-gray-900 mb-4">Ventas por día de la semana</h3>
+        <h3 className="text-lg font-semibold text-gray-900 mb-2">Ventas por día de la semana</h3>
+        <label className="flex items-center gap-1 text-xs mb-3">
+          Período
+          <select className="px-2 py-1 border border-gray-300 rounded" value={weekdayPeriod} onChange={(e) => setWeekdayPeriod(e.target.value as "month" | "year")}>
+            <option value="month">Mes</option>
+            <option value="year">Año</option>
+          </select>
+        </label>
         <div className="grid grid-cols-7 gap-2 items-end h-32">
           {weekday.map((d) => {
             const max = Math.max(1, ...weekday.map((x) => x.revenue));
@@ -595,14 +685,18 @@ export default function AdminDashboard() {
           <p className="text-sm text-gray-500">Cargando...</p>
         ) : !profitability.hasCostData ? (
           <p className="text-sm text-gray-500">
-            No hay costos de adquisición registrados en los productos (columna <code>cost_cents</code>). Cargá los costos en el catálogo para calcular facturación, costo de mercadería vendida, ganancia bruta y margen. No se inventan valores.
+            No hay pedidos cobrados del período con costo de adquisición completo.
+            Cargá el costo en cada producto (Administración → Productos → Costo) y
+            asegurate de que los pedidos nuevos lo guarden; los pedidos viejos sin
+            snapshot de costo quedan fuera del cálculo. No se inventan valores.
           </p>
         ) : (
           <>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
               <div>
-                <p className="text-xs text-gray-500">Facturación</p>
+                <p className="text-xs text-gray-500">Ventas cobradas de productos</p>
                 <p className="text-xl font-bold text-gray-900">{formatPrice(profitability.revenue)}</p>
+                <p className="text-[10px] text-gray-400">sin envío · solo pedidos pagados</p>
               </div>
               <div>
                 <p className="text-xs text-gray-500">Costo mercadería</p>
@@ -615,15 +709,24 @@ export default function AdminDashboard() {
                 </p>
               </div>
               <div>
-                <p className="text-xs text-gray-500">Margen</p>
+                <p className="text-xs text-gray-500">Margen bruto</p>
                 <p className={`text-xl font-bold ${profitability.margin >= 0 ? "text-green-600" : "text-red-600"}`}>
                   {profitability.margin.toFixed(1)}%
                 </p>
               </div>
             </div>
             <p className="text-xs text-gray-400">
-              Basado en {profitability.ordersWithCost} pedido(s) con costo registrado
-              {profitability.ordersWithoutCost > 0 ? ` · ${profitability.ordersWithoutCost} sin costo (excluidos)` : ""}.
+              Basado en {profitability.ordersWithCost} de {profitability.ordersTotal} pedido(s)
+              cobrado(s) con costo completo ({profitability.coveragePct.toFixed(0)}%).
+              {profitability.ordersWithoutCost > 0
+                ? ` ${profitability.ordersWithoutCost} pedido(s) cobrado(s) sin costo completo quedaron excluidos de ventas y costo.`
+                : ""}
+              {profitability.shippingRevenue > 0
+                ? ` Envío cobrado: ${formatPrice(profitability.shippingRevenue)} (no incluido en el margen).`
+                : ""}
+            </p>
+            <p className="text-[10px] text-gray-400 mt-1">
+              Margen bruto de productos: no descuenta costo de envío, comisiones de pago ni impuestos.
             </p>
           </>
         )}

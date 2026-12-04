@@ -116,11 +116,28 @@ export default function AdminConfiguracionPage() {
    * db.ts (refleja el backend activo) y el carrito del navegador. El JSON
    * resultante lo importa scripts/import-to-supabase.mjs (dry-run primero).
    */
-  const handleExportBackup = () => {
+  const handleExportBackup = async () => {
     try {
+      let products = dbProducts.getAll();
+      // El costo no viaja en el catálogo público. Para que el respaldo no lo
+      // pierda, se pide al endpoint autenticado y se combina solo en el dump.
+      try {
+        const res = await fetch("/api/admin/product-costs");
+        const data = await res.json();
+        if (data?.ok && data.costs) {
+          const costs = data.costs as Record<string, number | null>;
+          products = products.map((p) => ({
+            ...p,
+            cost: p.id in costs ? costs[p.id] ?? undefined : p.cost,
+          }));
+        }
+      } catch {
+        // Backend local o sin sesión: el dump usa el costo que ya tenga en memoria.
+      }
+
       const dump = buildDump(
         {
-          products: dbProducts.getAll(),
+          products,
           categories: dbCategories.getAll(),
           brands: dbBrands.getAll(),
           genders: dbGenders.getAll(),

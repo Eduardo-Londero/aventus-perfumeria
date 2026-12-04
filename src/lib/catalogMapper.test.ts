@@ -51,6 +51,7 @@ function makeProductRow(overrides: Partial<ProductRow> = {}): ProductRow {
     long_description: null,
     price_cents: 14500000,
     previous_price_cents: 16500000,
+    cost_cents: 9000000,
     discount: 12,
     images: ["https://img/1.jpg"],
     size: "100 ml",
@@ -126,6 +127,7 @@ describe("producto con categorías", () => {
   it("mapea todos los campos, precios en pesos y notas anidadas", () => {
     const product = productRowToProduct(makeProductRow(), ["hombre", "ofertas"]);
     expect(product.price).toBe(145000);
+    expect(product.cost).toBe(90000);
     expect(product.previousPrice).toBe(165000);
     expect(product.discount).toBe(12);
     expect(product.categories).toEqual(["hombre", "ofertas"]);

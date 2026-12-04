@@ -28,8 +28,15 @@ import {
 import { mirrorStockReserve } from "@/lib/db";
 import type { Order, OrderItemSnapshot, OrderStatus } from "@/types";
 
-/** Selección con items + historial embebidos (PostgREST). */
-const ORDER_SELECT = "*, order_items(*), order_status_history(*)";
+/**
+ * Selección con items + historial embebidos (PostgREST).
+ *
+ * `order_items.cost_cents` es dato interno del negocio y NO se pide desde el
+ * cliente: la migración 0015 revoca el SELECT de esa columna para
+ * `authenticated`. El dashboard la lee con service_role en el servidor.
+ */
+const ORDER_SELECT =
+  "*, order_items(product_id, name, brand_name, image_url, size, quantity, unit_price_cents, line_total_cents), order_status_history(payment_status, fulfillment_status, created_at)";
 
 type OrderWithRelations = OrderRow & {
   order_items?: OrderItemRow[];

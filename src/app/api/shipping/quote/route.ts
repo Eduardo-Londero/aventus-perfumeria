@@ -26,6 +26,8 @@ export async function POST(req: NextRequest) {
     heightCm: Number(body?.heightCm) || 10,
     widthCm: Number(body?.widthCm) || 10,
     lengthCm: Number(body?.lengthCm) || 10,
+    // Valor declarado en pesos (asegurado); no afecta siempre la tarifa base.
+    declaredValue: Number(body?.declaredValue) || 0,
   };
 
   // Filtrar por habilitado (DB) + configurado (env)

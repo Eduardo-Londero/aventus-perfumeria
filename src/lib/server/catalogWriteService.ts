@@ -327,7 +327,7 @@ export function productToRow(value: unknown): ProductRow {
   const body = asRecord(value);
   const notes = asRecord(body.notes ?? {});
 
-  return {
+  const row: ProductRow = {
     id: reqText(body.id, "id", MAX_ID),
     slug: reqText(body.slug, "slug", MAX_SHORT),
     name: reqText(body.name, "name"),
@@ -360,6 +360,21 @@ export function productToRow(value: unknown): ProductRow {
     sold_count: optInt(body.soldCount, "soldCount", { fallback: 0 }),
     created_at: reqDate(body.createdAt, "createdAt"),
   };
+
+  // Semántica del costo:
+  //   - ausente/undefined → NO tocar la columna (PATCH parcial, import viejo).
+  //   - null o ""         → borrar el costo (cost_cents = NULL).
+  //   - número            → guardar el costo en centavos.
+  // Esto evita que un update que no habla de costos (ej. activar/desactivar
+  // un producto) borre el costo ya cargado.
+  if (body.cost !== undefined) {
+    row.cost_cents =
+      body.cost === null || body.cost === ""
+        ? null
+        : arsToCents(reqPrice(body.cost, "cost"));
+  }
+
+  return row;
 }
 
 /** Fila de UPDATE: sin `created_at` (la alta no se reescribe) ni `updated_at` (trigger). */

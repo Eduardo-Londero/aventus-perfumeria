@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyAdminSession, ADMIN_SESSION_COOKIE } from "@/lib/session";
 import { hasEmailConfig } from "@/lib/server/emailService";
 import { hasMercadoPagoConfig, hasWebhookSecret } from "@/lib/mercadopago";
-import { hasAndreaniConfig, hasCorreoArgentinoConfig } from "@/lib/shipping/config";
+import { hasAndreaniConfig } from "@/lib/shipping/config";
 import { hasSupabasePublicConfig } from "@/lib/supabaseClient";
 
 export async function GET(req: NextRequest) {
@@ -44,16 +44,8 @@ export async function GET(req: NextRequest) {
       name: "Andreani (envíos)",
       configured: hasAndreaniConfig(),
       details: hasAndreaniConfig()
-        ? "Credenciales configuradas. Cotización pendiente de implementación."
-        : "Faltan ANDREANI_API_BASE y credenciales.",
-    },
-    {
-      id: "correo_argentino",
-      name: "Correo Argentino (envíos)",
-      configured: hasCorreoArgentinoConfig(),
-      details: hasCorreoArgentinoConfig()
-        ? "Credenciales configuradas. Cotización pendiente de implementación."
-        : "Faltan CORREO_ARGENTINO_API_BASE y CORREO_ARGENTINO_API_KEY.",
+        ? "Credenciales configuradas. Cotización con CP vía /v1/tarifas."
+        : "Faltan ANDREANI_USERNAME, ANDREANI_PASSWORD, ANDREANI_CLIENTE y ANDREANI_CONTRATO.",
     },
     {
       id: "google_oauth",

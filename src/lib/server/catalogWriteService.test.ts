@@ -36,6 +36,7 @@ const product: Product = {
   brand: "dior",
   description: "Fresco y amaderado",
   price: 145000,
+  cost: 90000,
   previousPrice: 180000,
   discount: 20,
   images: ["https://img/1.jpg"],
@@ -187,6 +188,7 @@ describe("validación de payloads", () => {
     expect(() => productToRow({ ...product, price: "145000" })).toThrow(
       /"price"/
     );
+    expect(() => productToRow({ ...product, cost: -1 })).toThrow(/"cost"/);
     expect(() => productToRow({ ...product, stock: 2.5 })).toThrow(/"stock"/);
     expect(() => productToRow({ ...product, discount: 150 })).toThrow(
       /"discount"/
@@ -226,6 +228,7 @@ describe("mapeo app → fila", () => {
   it("convierte importes a centavos y textos vacíos a NULL", () => {
     const row = productToRow(product);
     expect(row.price_cents).toBe(14_500_000);
+    expect(row.cost_cents).toBe(9_000_000);
     expect(row.previous_price_cents).toBe(18_000_000);
     expect(row.brand_id).toBe("dior");
     expect(row.gender_id).toBe("hombre");
@@ -236,12 +239,18 @@ describe("mapeo app → fila", () => {
       ...product,
       description: "",
       longDescription: "",
+      cost: undefined,
       previousPrice: undefined,
       discount: undefined,
       size: "",
     });
     expect(empty.description).toBeNull();
     expect(empty.long_description).toBeNull();
+    // Sin `cost` en el body (PATCH parcial / import viejo) NO se toca la columna:
+    // así activar/desactivar un producto no borra el costo ya cargado.
+    expect("cost_cents" in empty).toBe(false);
+    expect(productToRow({ ...product, cost: null }).cost_cents).toBeNull();
+    expect(productToRow({ ...product, cost: "" }).cost_cents).toBeNull();
     expect(empty.previous_price_cents).toBeNull();
     expect(empty.discount).toBeNull();
     expect(empty.size).toBeNull();

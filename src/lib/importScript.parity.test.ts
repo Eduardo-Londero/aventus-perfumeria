@@ -53,6 +53,7 @@ const product: Product = {
   description: "Frescura desértica.",
   longDescription: "Composición poderosa y fresca.",
   price: 145000,
+  cost: 90000,
   previousPrice: 165000,
   discount: 12,
   images: ["https://example.test/a.jpg", "https://example.test/b.jpg"],
@@ -132,6 +133,7 @@ describe("paridad de mappers con catalogWriteService (C-2)", () => {
     expect(mapProductToRow(product)).toEqual(productToRow(product));
     // Regla clave de conversión: pesos enteros → centavos.
     expect(mapProductToRow(product).price_cents).toBe(14500000);
+    expect(mapProductToRow(product).cost_cents).toBe(9000000);
     expect(mapProductToRow(product).previous_price_cents).toBe(16500000);
   });
 

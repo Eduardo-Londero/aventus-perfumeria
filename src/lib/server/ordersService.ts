@@ -59,6 +59,8 @@ export interface OrderFilters {
   shippingStatus?: string;
   fulfillmentStatus?: string;
   noTracking?: boolean;
+  /** Atajo de alertas del dashboard, siempre sobre ventas válidas. */
+  alert?: string;
   dateFrom?: string;
   dateTo?: string;
   sort?: "created_at" | "total_cents";
@@ -630,6 +632,26 @@ export async function fetchOrders(filters: OrderFilters = {}): Promise<{ orders:
   if (filters.shippingStatus) query = query.eq("shipping_status", filters.shippingStatus);
   if (filters.noTracking) {
     query = query.is("shipping_tracking_code", null).in("shipping_status", ["despachado", "en_transito"]);
+  }
+  if (filters.alert) {
+    // Ventas válidas (mismo criterio que `getAlerts`/`isValidSale`).
+    query = query
+      .neq("fulfillment_status", "cancelled")
+      .not("payment_status", "in", "(expired,rejected,refunded)");
+    switch (filters.alert) {
+      case "pendingPayment":
+        query = query.in("payment_status", ["pending", "partial"]);
+        break;
+      case "paidNotDispatched":
+        query = query.eq("payment_status", "paid").in("shipping_status", ["sin_preparar", "preparando"]);
+        break;
+      case "noTracking":
+        query = query.in("shipping_status", ["despachado", "en_transito"]).is("shipping_tracking_code", null);
+        break;
+      case "shippingProblems":
+        query = query.eq("shipping_status", "problema");
+        break;
+    }
   }
   if (filters.fulfillmentStatus) query = query.eq("fulfillment_status", filters.fulfillmentStatus);
   if (filters.dateFrom) query = query.gte("created_at", filters.dateFrom);

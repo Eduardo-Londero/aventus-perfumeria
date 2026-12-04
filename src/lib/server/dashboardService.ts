@@ -101,12 +101,36 @@ function isValidSale(o: any): boolean {
   return !isCancelledOrder(o);
 }
 
+export const DEFAULT_LOW_STOCK_THRESHOLD = 5;
+
+/** Umbral de stock bajo configurado en `store_settings.key='low_stock_threshold'`. */
+async function getLowStockThreshold(admin: any): Promise<number> {
+  try {
+    const { data } = await admin
+      .from("store_settings")
+      .select("value")
+      .eq("key", "low_stock_threshold")
+      .maybeSingle();
+    const raw = data?.value;
+    let n = NaN;
+    if (typeof raw === "number") n = raw;
+    else if (typeof raw === "string") n = Number(raw);
+    else if (raw && typeof raw === "object") {
+      const v = (raw as any).value ?? (raw as any).threshold;
+      n = typeof v === "number" ? v : Number(v);
+    }
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : DEFAULT_LOW_STOCK_THRESHOLD;
+  } catch {
+    return DEFAULT_LOW_STOCK_THRESHOLD;
+  }
+}
+
 async function fetchOrdersInRange(from: string, to: string): Promise<any[]> {
   const admin = getSupabaseAdmin();
   const { data, error } = await admin
     .from("orders")
     .select(
-      "id, order_number, created_at, payment_status, fulfillment_status, shipping_status, payment_method, total_cents, subtotal_cents, shipping_cents, discount_cents, customer_name, customer_phone, customer_email, user_id, stock_released, order_items(product_id, name, brand_name, image_url, quantity, unit_price_cents, line_total_cents, cost_cents)"
+      "id, order_number, created_at, payment_status, fulfillment_status, shipping_status, payment_method, total_cents, subtotal_cents, shipping_cents, discount_cents, payment_amount_paid_cents, payment_paid_at, customer_name, customer_phone, customer_email, user_id, stock_released, order_items(product_id, name, brand_name, image_url, quantity, unit_price_cents, line_total_cents, cost_cents)"
     )
     .gte("created_at", from)
     .lte("created_at", to);
@@ -148,7 +172,10 @@ export async function getKpis(from: string, to: string): Promise<Kpis> {
     const cancelled = orders.filter(isCancelledOrder).length;
     const paid = valid.filter((o) => o.payment_status === "paid");
     const revenue = valid.reduce((a, o) => a + (o.total_cents ?? 0), 0);
-    const collected = paid.reduce((a, o) => a + (o.total_cents ?? 0), 0);
+    const collected = paid.reduce(
+      (a, o) => a + (o.payment_amount_paid_cents ?? o.total_cents ?? 0),
+      0
+    );
     const pendingPayment = valid.filter(
       (o) => o.payment_status === "pending" || o.payment_status === "partial"
     ).length;
@@ -171,11 +198,14 @@ export async function getKpis(from: string, to: string): Promise<Kpis> {
   const p = calc(previous);
 
   // Stock: solo productos activos (los inactivos no son alertas de reposición).
+  const lowStockThreshold = await getLowStockThreshold(admin);
   const { data: products } = await admin
     .from("products")
     .select("stock")
     .eq("is_active", true);
-  const lowStock = (products ?? []).filter((pr: any) => pr.stock > 0 && pr.stock <= 5).length;
+  const lowStock = (products ?? []).filter(
+    (pr: any) => pr.stock > 0 && pr.stock <= lowStockThreshold
+  ).length;
   const outOfStock = (products ?? []).filter((pr: any) => pr.stock === 0).length;
 
   const pct = (cur: number, prev: number) => (prev > 0 ? ((cur - prev) / prev) * 100 : 0);
@@ -256,21 +286,124 @@ export async function getSalesSeries(
   });
 }
 
+export interface CommercialSummary {
+  /** Facturación actual. */
+  revenue: number;
+  /** Facturación período anterior equivalente. */
+  prevRevenue: number;
+  revenueChange: number | null;
+  /** Pedidos válidos actual / anterior. */
+  orders: number;
+  prevOrders: number;
+  ordersChange: number | null;
+  /** Ticket promedio actual / anterior. */
+  averageTicket: number;
+  prevAverageTicket: number;
+  ticketChange: number | null;
+  /** Unidades vendidas actual / anterior. */
+  unitsSold: number;
+  prevUnitsSold: number;
+  unitsChange: number | null;
+  /** Mejor día del período por facturación. */
+  bestDay: string | null;
+  bestDayRevenue: number;
+  bestDayOrders: number;
+}
+
+function pctOrNull(cur: number, prev: number): number | null {
+  if (prev > 0) return ((cur - prev) / prev) * 100;
+  return null; // sin datos previos: no inventar
+}
+
+/** Resumen de rendimiento comercial (reemplaza "Evolución de ventas" si no aporta). */
+export async function getCommercialSummary(from: string, to: string): Promise<CommercialSummary> {
+  const duration = new Date(to).getTime() - new Date(from).getTime();
+  const prevFrom = new Date(new Date(from).getTime() - duration).toISOString();
+  const prevTo = new Date(new Date(from).getTime() - 1).toISOString();
+  const [cur, prev] = await Promise.all([
+    fetchOrdersInRange(from, to),
+    fetchOrdersInRange(prevFrom, prevTo),
+  ]);
+
+  function calc(orders: any[]) {
+    const valid = orders.filter(isValidSale);
+    const revenue = valid.reduce((a, o) => a + (o.total_cents ?? 0), 0);
+    const units = valid.reduce(
+      (a, o) =>
+        a +
+        (o.order_items ?? []).reduce((b: number, it: any) => b + (it.quantity ?? 0), 0),
+      0
+    );
+    return {
+      revenue,
+      orders: valid.length,
+      averageTicket: valid.length > 0 ? revenue / valid.length : 0,
+      unitsSold: units,
+    };
+  }
+
+  const c = calc(cur);
+  const p = calc(prev);
+
+  // Mejor día por facturación (ART), días sin ventas no ganan.
+  const byDay = new Map<string, { revenue: number; orders: number }>();
+  for (const o of cur.filter(isValidSale)) {
+    const k = artDayKey(o.created_at);
+    const e = byDay.get(k) ?? { revenue: 0, orders: 0 };
+    e.revenue += o.total_cents ?? 0;
+    e.orders += 1;
+    byDay.set(k, e);
+  }
+  let bestDay: string | null = null;
+  let bestDayRevenue = 0;
+  let bestDayOrders = 0;
+  for (const [k, e] of byDay) {
+    if (e.revenue > bestDayRevenue) {
+      bestDay = k;
+      bestDayRevenue = e.revenue;
+      bestDayOrders = e.orders;
+    }
+  }
+
+  return {
+    revenue: centsToPesos(c.revenue),
+    prevRevenue: centsToPesos(p.revenue),
+    revenueChange: pctOrNull(c.revenue, p.revenue),
+    orders: c.orders,
+    prevOrders: p.orders,
+    ordersChange: pctOrNull(c.orders, p.orders),
+    averageTicket: centsToPesos(c.averageTicket),
+    prevAverageTicket: centsToPesos(p.averageTicket),
+    ticketChange: pctOrNull(c.averageTicket, p.averageTicket),
+    unitsSold: c.unitsSold,
+    prevUnitsSold: p.unitsSold,
+    unitsChange: pctOrNull(c.unitsSold, p.unitsSold),
+    bestDay,
+    bestDayRevenue: centsToPesos(bestDayRevenue),
+    bestDayOrders,
+  };
+}
+
 export interface MonthlyRow {
   month: string; // YYYY-MM
+  /** Pedidos TOTALES registrados en el mes, independientemente de estado. */
   orders: number;
-  revenue: number; // pesos
-  collected: number;
+  /** Pedidos válidos (no cancelados/expirados/rechazados/reembolsados). */
+  ordersValid: number;
+  revenue: number; // pesos, facturación válida
+  collected: number; // pesos, pagos confirmados
   pendingCollection: number; // pesos
-  averageTicket: number;
-  change: number; // % vs mes anterior
+  averageTicket: number; // facturación / pedidos válidos
+  /** Var % facturación vs mismo mes del año anterior. null si no hay datos previos. */
+  change: number | null;
+  hasPrevious: boolean;
 }
 
 export async function getMonthly(year: number): Promise<{
   rows: MonthlyRow[];
   bestMonth: string | null;
   totalRevenue: number;
-  growthVsPrevYear: number;
+  growthVsPrevYear: number | null;
 }> {
   // Límites del año en hora argentina (UTC-3): 01/01 00:00 → 31/12 23:59:59.
   // Si se usaran los límites UTC, las ventas del 31/12 a la tarde/noche
@@ -286,39 +419,56 @@ export async function getMonthly(year: number): Promise<{
 
   const byMonth = new Map<
     string,
-    { orders: number; revenue: number; collected: number; pending: number }
+    { orders: number; ordersValid: number; revenue: number; collected: number; pending: number }
   >();
   for (let m = 1; m <= 12; m++) {
     const k = `${year}-${String(m).padStart(2, "0")}`;
-    byMonth.set(k, { orders: 0, revenue: 0, collected: 0, pending: 0 });
+    byMonth.set(k, { orders: 0, ordersValid: 0, revenue: 0, collected: 0, pending: 0 });
   }
   for (const o of rows) {
-    if (!isValidSale(o)) continue;
     const k = artDayKey(o.created_at).slice(0, 7);
     const e = byMonth.get(k);
     if (!e) continue;
+    // `Pedidos` = total registrado, independientemente de estado.
     e.orders += 1;
+    if (!isValidSale(o)) continue;
+    e.ordersValid += 1;
     e.revenue += o.total_cents ?? 0;
-    if (o.payment_status === "paid") e.collected += o.total_cents ?? 0;
-    else e.pending += o.total_cents ?? 0;
+    if (o.payment_status === "paid") {
+      e.collected += o.payment_amount_paid_cents ?? o.total_cents ?? 0;
+    } else {
+      e.pending += o.total_cents ?? 0;
+    }
+  }
+
+  // Facturación del mismo mes del año anterior (VAR % interanual, no mes anterior).
+  const prevYearByMonth = new Map<string, number>();
+  for (const o of prevRows) {
+    if (!isValidSale(o)) continue;
+    const k = artDayKey(o.created_at).slice(0, 7);
+    prevYearByMonth.set(k, (prevYearByMonth.get(k) ?? 0) + (o.total_cents ?? 0));
   }
 
   const result: MonthlyRow[] = [];
-  let prevRevenue = 0;
   for (let m = 1; m <= 12; m++) {
     const k = `${year}-${String(m).padStart(2, "0")}`;
     const e = byMonth.get(k)!;
-    const change = prevRevenue > 0 ? ((e.revenue - prevRevenue) / prevRevenue) * 100 : 0;
+    const prevKey = `${year - 1}-${String(m).padStart(2, "0")}`;
+    const prevRevenue = prevYearByMonth.get(prevKey) ?? 0;
+    const hasPrevious = prevYearByMonth.has(prevKey) && prevRevenue > 0;
+    // Sin datos en el período anterior: null, no inventar 0%.
+    const change = hasPrevious ? ((e.revenue - prevRevenue) / prevRevenue) * 100 : null;
     result.push({
       month: k,
       orders: e.orders,
+      ordersValid: e.ordersValid,
       revenue: centsToPesos(e.revenue),
       collected: centsToPesos(e.collected),
       pendingCollection: centsToPesos(e.pending),
-      averageTicket: e.orders > 0 ? centsToPesos(e.revenue / e.orders) : 0,
+      averageTicket: e.ordersValid > 0 ? centsToPesos(e.revenue / e.ordersValid) : 0,
       change,
+      hasPrevious,
     });
-    prevRevenue = e.revenue;
   }
 
   const best = result.reduce((a, b) => (b.revenue > a.revenue ? b : a), result[0]);
@@ -327,8 +477,9 @@ export async function getMonthly(year: number): Promise<{
   const prevYearRevenue = prevRows
     .filter(isValidSale)
     .reduce((a: number, o: any) => a + (o.total_cents ?? 0), 0);
+  // Sin datos el año anterior: null, no inventar 0%.
   const growth =
-    prevYearRevenue > 0 ? ((totalCents - prevYearRevenue) / prevYearRevenue) * 100 : 0;
+    prevYearRevenue > 0 ? ((totalCents - prevYearRevenue) / prevYearRevenue) * 100 : null;
 
   return {
     rows: result,
@@ -440,13 +591,15 @@ export async function getPaymentMethods(
   const paid = orders.filter(
     (o) => isValidSale(o) && o.payment_status === "paid"
   );
-  const total = paid.reduce((a, o) => a + (o.total_cents ?? 0), 0);
+  // Cobrado efectivo: `payment_amount_paid_cents`; si no, total del pedido pagado.
+  const amountOf = (o: any) => o.payment_amount_paid_cents ?? o.total_cents ?? 0;
+  const total = paid.reduce((a, o) => a + amountOf(o), 0);
   const agg = new Map<string, { count: number; collected: number }>();
   for (const o of paid) {
     const m = o.payment_method ?? "otro";
     const e = agg.get(m) ?? { count: 0, collected: 0 };
     e.count += 1;
-    e.collected += o.total_cents ?? 0;
+    e.collected += amountOf(o);
     agg.set(m, e);
   }
   return Array.from(agg.entries()).map(([method, e]) => ({
@@ -476,6 +629,51 @@ export async function getWeekday(
     agg[day].revenue += o.total_cents ?? 0;
   }
   return agg.map((a) => ({ ...a, revenue: centsToPesos(a.revenue) }));
+}
+
+export interface SalesByDayRow {
+  /** Número de día del mes (1-31). */
+  day: number;
+  /** Fecha completa ART YYYY-MM-DD. */
+  date: string;
+  /** Día de la semana en español. */
+  weekday: string;
+  orders: number;
+  revenue: number;
+}
+
+const WEEKDAY_LABELS = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+
+/**
+ * Ventas por día real (no resumen semanal). `from`/`to` acotan un mes.
+ * Días sin ventas se devuelven con `orders=0, revenue=0`, no valores ficticios.
+ * Respeta días reales del mes y años bisiestos. Agrupa en hora argentina.
+ * Usa `created_at` de pedidos válidos (mismo criterio que `getWeekday`).
+ */
+export async function getSalesByDay(from: string, to: string): Promise<SalesByDayRow[]> {
+  const orders = await fetchOrdersInRange(from, to);
+  const valid = orders.filter(isValidSale);
+  const keys = enumerateBuckets(from, to, "day"); // todos los días reales, cronológicos
+  const agg = new Map<string, { orders: number; revenue: number }>();
+  for (const k of keys) agg.set(k, { orders: 0, revenue: 0 });
+  for (const o of valid) {
+    const k = artDayKey(o.created_at);
+    const e = agg.get(k);
+    if (!e) continue; // día fuera del rango acotado
+    e.orders += 1;
+    e.revenue += o.total_cents ?? 0;
+  }
+  return keys.map((k) => {
+    const e = agg.get(k)!;
+    const weekdayIndex = new Date(`${k}T12:00:00.000Z`).getUTCDay();
+    return {
+      day: Number(k.slice(8, 10)),
+      date: k,
+      weekday: WEEKDAY_LABELS[weekdayIndex],
+      orders: e.orders,
+      revenue: centsToPesos(e.revenue),
+    };
+  });
 }
 
 export async function getRecentActivity(limit = 20): Promise<any[]> {
@@ -508,6 +706,7 @@ export async function getAlerts(): Promise<{
   shippingProblems: any[];
   lowStock: any[];
   outOfStock: any[];
+  lowStockThreshold: number;
 }> {
   const admin = getSupabaseAdmin();
   const { data: orders } = await admin
@@ -516,8 +715,7 @@ export async function getAlerts(): Promise<{
       "id, order_number, customer_name, customer_phone, payment_status, shipping_status, shipping_tracking_code, created_at, total_cents, fulfillment_status"
     )
     .neq("fulfillment_status", "cancelled")
-    .order("created_at", { ascending: false })
-    .limit(200);
+    .order("created_at", { ascending: false });
 
   // Solo ventas válidas: un pedido expirado/reembolsado no es una alerta de cobro.
   const active = (orders ?? []).filter(isValidSale);
@@ -541,27 +739,37 @@ export async function getAlerts(): Promise<{
     .from("products")
     .select("id, name, stock, is_active")
     .eq("is_active", true);
-  const lowStock = (products ?? []).filter((p: any) => p.stock > 0 && p.stock <= 5);
+  const lowStockThreshold = await getLowStockThreshold(admin);
+  const lowStock = (products ?? []).filter(
+    (p: any) => p.stock > 0 && p.stock <= lowStockThreshold
+  );
   const outOfStock = (products ?? []).filter((p: any) => p.stock === 0);
 
-  return { pendingPayment, paidNotDispatched, noTracking, shippingProblems, lowStock, outOfStock };
+  return { pendingPayment, paidNotDispatched, noTracking, shippingProblems, lowStock, outOfStock, lowStockThreshold };
 }
 
 export interface Profitability {
-  /** Facturación cobrada de productos (subtotal, sin envío) de pedidos con costo completo. */
+  /** Facturación de productos (subtotal, sin envío) de pedidos válidos con costo completo. */
   revenue: number;
   /** Envío cobrado en esos pedidos (informativo; no se descuenta su costo). */
   shippingRevenue: number;
+  /** Costo de adquisición histórico (snapshot `order_items.cost_cents`) de unidades vendidas. */
   cost: number;
+  /** Ganancia BRUTA = facturación - costo de adquisición. NO es ganancia neta. */
   grossProfit: number;
-  margin: number; // %
+  /** Margen bruto % = ganancia bruta / facturación. */
+  margin: number;
   hasCostData: boolean;
-  /** Pedidos cobrados (payment_status = paid) en el período. */
+  /** Rentabilidad incompleta si hay pedidos con costo desconocido. */
+  incomplete: boolean;
+  /** Pedidos válidos en el período. */
   ordersTotal: number;
   ordersWithCost: number;
   ordersWithoutCost: number;
-  /** % de pedidos cobrados con costo completo. */
+  /** % de pedidos válidos con costo completo. */
   coveragePct: number;
+  /** Unidades sin costo histórico (`order_items.cost_cents` NULL) no se asumen 0. */
+  unitsCostUnknown: number;
 }
 
 export async function getProfitability(
@@ -569,28 +777,31 @@ export async function getProfitability(
   to: string
 ): Promise<Profitability> {
   const orders = await fetchOrdersInRange(from, to);
-  // La rentabilidad se calcula sobre ventas COBRADAS: un pedido pendiente
-  // todavía no es utilidad realizada. Los cancelados/reembolsados ya quedan
-  // fuera por isValidSale.
-  const paid = orders.filter(
-    (o) => isValidSale(o) && o.payment_status === "paid"
-  );
+  // Rentabilidad sobre VENTAS VÁLIDAS (no canceladas/expiradas/rechazadas/
+  // reembolsadas). `Cobrado` es métrica aparte; no se mezcla con facturación.
+  const valid = orders.filter(isValidSale);
 
   let revenue = 0;
   let shippingRevenue = 0;
   let cost = 0;
   let ordersWithCost = 0;
   let ordersWithoutCost = 0;
+  let unitsCostUnknown = 0;
 
-  for (const o of paid) {
+  for (const o of valid) {
     const items = o.order_items ?? [];
     const fullyCosted =
       items.length > 0 && items.every((it: any) => it.cost_cents != null);
 
     if (!fullyCosted) {
       // Si falta el costo de un solo ítem, el pedido NO entra ni en facturación
-      // ni en costo: sumar solo una parte sobrestimaría la ganancia.
+      // ni en costo: sumar solo una parte sobrestimaría la ganancia. Costo
+      // desconocido NO se asume 0.
       ordersWithoutCost += 1;
+      unitsCostUnknown += items.reduce(
+        (a: number, it: any) => a + (it.cost_cents == null ? (it.quantity ?? 0) : 0),
+        0
+      );
       continue;
     }
 
@@ -616,9 +827,11 @@ export async function getProfitability(
     grossProfit: centsToPesos(grossProfit),
     margin,
     hasCostData: ordersWithCost > 0,
-    ordersTotal: paid.length,
+    incomplete: ordersWithoutCost > 0,
+    ordersTotal: valid.length,
     ordersWithCost,
     ordersWithoutCost,
-    coveragePct: paid.length > 0 ? (ordersWithCost / paid.length) * 100 : 0,
+    coveragePct: valid.length > 0 ? (ordersWithCost / valid.length) * 100 : 0,
+    unitsCostUnknown,
   };
 }

@@ -31,6 +31,7 @@ export default function AdminProductosPage() {
   const [stockFilter, setStockFilter] = useState<StockFilter>(
     (searchParams.get("stock") as StockFilter | null) ?? "all"
   );
+  const [lowStockThreshold, setLowStockThreshold] = useState<number>(5);
   const [sortBy, setSortBy] = useState<SortOption>("newest");
   const [brandFilter, setBrandFilter] = useState<string>("all");
   const [genderFilter, setGenderFilter] = useState<string>("all");
@@ -56,6 +57,15 @@ export default function AdminProductosPage() {
         // Backend local o sin sesión: el formulario sigue funcionando con el
         // costo que ya tenga el producto en memoria.
       });
+    // Umbral de stock bajo (`store_settings.low_stock_threshold`, default 5).
+    fetch("/api/admin/dashboard?section=alerts")
+      .then((r) => r.json())
+      .then((data) => {
+        if (!cancelled && data?.ok && typeof data.lowStockThreshold === "number") {
+          setLowStockThreshold(data.lowStockThreshold);
+        }
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -82,8 +92,8 @@ export default function AdminProductosPage() {
         result = result.filter((p) => p.stock === 0);
         break;
       case "low":
-        // Mismo umbral que el dashboard (`getAlerts.lowStock` / `getKpis`): 1–5.
-        result = result.filter((p) => p.stock > 0 && p.stock <= 5);
+        // Umbral configurado (`store_settings.low_stock_threshold`, default 5); 1..umbral.
+        result = result.filter((p) => p.stock > 0 && p.stock <= lowStockThreshold);
         break;
       case "available":
         result = result.filter((p) => p.stock > 0);
@@ -148,7 +158,7 @@ export default function AdminProductosPage() {
     }
 
     return result;
-  }, [products, searchQuery, stockFilter, sortBy, brandFilter, genderFilter, categoryFilter, statusFilter, offerFilter]);
+  }, [products, searchQuery, stockFilter, lowStockThreshold, sortBy, brandFilter, genderFilter, categoryFilter, statusFilter, offerFilter]);
 
   const handleDelete = (id: string) => {
     const product = products.find((p) => p.id === id);
@@ -234,7 +244,7 @@ export default function AdminProductosPage() {
   // Stats
   const totalProducts = products.length;
   const outOfStock = products.filter((p) => p.stock === 0).length;
-  const lowStock = products.filter((p) => p.stock > 0 && p.stock <= 5).length;
+  const lowStock = products.filter((p) => p.stock > 0 && p.stock <= lowStockThreshold).length;
   const available = products.filter((p) => p.stock > 0).length;
 
   return (
@@ -299,7 +309,7 @@ export default function AdminProductosPage() {
             >
               <option value="all">Todos</option>
               <option value="out">Sin stock</option>
-              <option value="low">Stock bajo (1-5)</option>
+              <option value="low">Stock bajo</option>
               <option value="available">Con stock</option>
               <option value="high">Stock alto (&gt;10)</option>
             </select>
@@ -619,7 +629,7 @@ function ProductFormModal({
               <input type="number" min="0" required value={form.price || 0} onChange={(e) => setForm({ ...form, price: Number(e.target.value) })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500" />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Costo (opcional)</label>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Costo de adquisición / costo de compra (opcional)</label>
               <input type="number" min="0" value={form.cost ?? ""} onChange={(e) => setForm({ ...form, cost: e.target.value === "" ? null : Number(e.target.value) })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500" placeholder="Costo de adquisición" />
               <p className="text-[10px] text-gray-400 mt-1">En pesos. Para calcular rentabilidad y margen.</p>
             </div>

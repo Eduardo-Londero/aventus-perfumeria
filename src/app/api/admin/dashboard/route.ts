@@ -11,6 +11,8 @@ import {
   getProductRanking,
   getPaymentMethods,
   getWeekday,
+  getSalesByDay,
+  getCommercialSummary,
   getRecentActivity,
   getAlerts,
   getProfitability,
@@ -48,6 +50,10 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ ok: true, data: await getPaymentMethods(from, to) });
       case "weekday":
         return NextResponse.json({ ok: true, data: await getWeekday(from, to) });
+      case "salesByDay":
+        return NextResponse.json({ ok: true, data: await getSalesByDay(from, to) });
+      case "commercialSummary":
+        return NextResponse.json({ ok: true, ...(await getCommercialSummary(from, to)) });
       case "activity":
         return NextResponse.json({ ok: true, data: await getRecentActivity(20) });
       case "alerts":

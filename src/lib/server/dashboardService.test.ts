@@ -469,16 +469,20 @@ describe("getMonthly", () => {
     expect(oct.averageTicket).toBe(1000);
 
     const nov = m.rows.find((r) => r.month === "2026-11")!;
-    expect(nov.orders).toBe(4);
+    expect(nov.orders).toBe(6); // total registrado (4 válidos + 2 no válidos)
+    expect(nov.ordersValid).toBe(4);
     expect(nov.revenue).toBe(6850);
     expect(nov.collected).toBe(6050);
     expect(nov.pendingCollection).toBe(800);
-    expect(nov.averageTicket).toBeCloseTo(1712.5, 2);
-    expect(nov.change).toBeCloseTo(242.5, 1);
+    expect(nov.averageTicket).toBeCloseTo(1712.5, 2); // facturación / pedidos válidos
+    // VAR % interanual vs noviembre 2025. Sin datos previos → null, no inventar.
+    expect(nov.change).toBeNull();
+    expect(nov.hasPrevious).toBe(false);
 
     const dec = m.rows.find((r) => r.month === "2026-12")!;
     expect(dec.revenue).toBe(0);
-    expect(m.growthVsPrevYear).toBe(0);
+    // Sin año anterior → null, no 0% inventado.
+    expect(m.growthVsPrevYear).toBeNull();
   });
 
   it("asigna las ventas de fin de año al año argentino correcto", async () => {
@@ -606,21 +610,23 @@ describe("getProfitability", () => {
   it("excluye pedidos sin costo completo y no mezcla envío con mercadería", async () => {
     const p = await getProfitability(FROM, TO);
 
-    // Solo se miran pedidos COBRADOS: O1, O2 y O6. O3 está pendiente y no es
-    // utilidad realizada. De los cobrados, O2 y O6 tienen todos sus ítems con
-    // costo; O1 es mixto y se excluye de facturación Y de costo (no se inventa
-    // el costo faltante).
+    // Ventas VÁLIDAS (no canceladas/expiradas/rechazadas/reembolsadas): O1,
+    // O2, O3, O6. `Cobrado` es métrica aparte. De los válidos, O2, O3 y O6
+    // tienen todos sus ítems con costo; O1 es mixto y se excluye de facturación
+    // Y de costo (no se inventa el costo faltante).
     expect(p.hasCostData).toBe(true);
-    expect(p.ordersTotal).toBe(3);
-    expect(p.ordersWithCost).toBe(2);
+    expect(p.ordersTotal).toBe(4);
+    expect(p.ordersWithCost).toBe(3);
     expect(p.ordersWithoutCost).toBe(1);
-    expect(p.coveragePct).toBeCloseTo(66.67, 1);
+    expect(p.coveragePct).toBeCloseTo(75, 1);
+    expect(p.unitsCostUnknown).toBe(1); // unidad sin costo histórico
+    expect(p.incomplete).toBe(true); // rentabilidad incompleta
 
-    expect(p.revenue).toBe(4000); // subtotal de O2 + O6 (sin envío)
+    expect(p.revenue).toBe(4800); // subtotal O2 + O3 + O6 (sin envío)
     expect(p.shippingRevenue).toBe(50); // envío cobrado en O6, informativo
-    expect(p.cost).toBe(1800);
+    expect(p.cost).toBe(2600);
     expect(p.grossProfit).toBe(2200);
-    expect(p.margin).toBeCloseTo(55, 1);
+    expect(p.margin).toBeCloseTo(45.83, 1);
   });
 
   it("marca hasCostData=false si ningún ítem tiene costo", async () => {

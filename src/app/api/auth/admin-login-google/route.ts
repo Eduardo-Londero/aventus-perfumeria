@@ -49,6 +49,8 @@ export async function POST(req: NextRequest) {
   const user = userData.user;
 
   // 2) Perfil admin. `prevent_role_change` impide que el usuario se auto-promueva.
+  //    Se acepta `profiles.role='admin'` O email Google == `ADMIN_EMAIL`
+  //    (la cuenta del panel, que `/api/auth/admin-login` valida con password).
   const { data: profile, error: profileErr } = await admin
     .from("profiles")
     .select("role")
@@ -57,7 +59,11 @@ export async function POST(req: NextRequest) {
   if (profileErr) {
     return NextResponse.json({ ok: false, code: "PROFILE_ERROR", message: profileErr.message }, { status: 500 });
   }
-  if (profile?.role !== "admin") {
+  const email = (user.email ?? "").trim().toLowerCase();
+  const configuredAdminEmail = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
+  const isProfileAdmin = profile?.role === "admin";
+  const isEnvAdmin = !!configuredAdminEmail && email === configuredAdminEmail;
+  if (!isProfileAdmin && !isEnvAdmin) {
     return NextResponse.json({ ok: false, code: "ADMIN_REQUIRED", message: "No tenés rol de administrador." }, { status: 403 });
   }
 

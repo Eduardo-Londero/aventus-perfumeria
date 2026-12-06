@@ -707,13 +707,41 @@ export default function AdminDashboard() {
         {!commercialSummary ? (
           <p className="text-sm text-gray-500">Cargando...</p>
         ) : (
+          <>
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 text-sm">
-            <div><p className="text-xs text-gray-500">Facturación</p><p className="font-semibold">{formatPrice(commercialSummary.revenue)}</p><p className="text-[10px] text-gray-400">{fmtPct(commercialSummary.revenueChange)} vs ant.</p></div>
-            <div><p className="text-xs text-gray-500">Pedidos</p><p className="font-semibold">{commercialSummary.orders}</p><p className="text-[10px] text-gray-400">{fmtPct(commercialSummary.ordersChange)} vs ant.</p></div>
-            <div><p className="text-xs text-gray-500">Ticket promedio</p><p className="font-semibold">{formatPrice(commercialSummary.averageTicket)}</p><p className="text-[10px] text-gray-400">{fmtPct(commercialSummary.ticketChange)} vs ant.</p></div>
-            <div><p className="text-xs text-gray-500">Unidades vendidas</p><p className="font-semibold">{commercialSummary.unitsSold}</p><p className="text-[10px] text-gray-400">{fmtPct(commercialSummary.unitsChange)} vs ant.</p></div>
-            <div><p className="text-xs text-gray-500">Mejor día</p><p className="font-semibold">{commercialSummary.bestDay ?? "-"}</p><p className="text-[10px] text-gray-400">{formatPrice(commercialSummary.bestDayRevenue)} · {commercialSummary.bestDayOrders} ped.</p></div>
+            <div>
+              <p className="text-xs text-gray-500">Facturación</p>
+              <p className="font-semibold">{formatPrice(commercialSummary.revenue)}</p>
+              <p className="text-[10px] text-gray-400">{fmtPct(commercialSummary.revenueChange)} vs ant.</p>
+              <p className="text-[10px] text-gray-400 mt-1">Suma de los totales de los pedidos válidos del período (sin cancelados, expirados, rechazados ni reembolsados). El % compara contra el período anterior de igual duración.</p>
+            </div>
+            <div>
+              <p className="text-xs text-gray-500">Pedidos</p>
+              <p className="font-semibold">{commercialSummary.orders}</p>
+              <p className="text-[10px] text-gray-400">{fmtPct(commercialSummary.ordersChange)} vs ant.</p>
+              <p className="text-[10px] text-gray-400 mt-1">Cantidad de pedidos válidos creados en el período. El % compara contra el período anterior de igual duración.</p>
+            </div>
+            <div>
+              <p className="text-xs text-gray-500">Ticket promedio</p>
+              <p className="font-semibold">{formatPrice(commercialSummary.averageTicket)}</p>
+              <p className="text-[10px] text-gray-400">{fmtPct(commercialSummary.ticketChange)} vs ant.</p>
+              <p className="text-[10px] text-gray-400 mt-1">Facturación dividida entre pedidos válidos: lo que gana en promedio cada pedido. El % compara contra el período anterior de igual duración.</p>
+            </div>
+            <div>
+              <p className="text-xs text-gray-500">Unidades vendidas</p>
+              <p className="font-semibold">{commercialSummary.unitsSold}</p>
+              <p className="text-[10px] text-gray-400">{fmtPct(commercialSummary.unitsChange)} vs ant.</p>
+              <p className="text-[10px] text-gray-400 mt-1">Suma de las cantidades de todos los productos de los pedidos válidos del período. El % compara contra el período anterior de igual duración.</p>
+            </div>
+            <div>
+              <p className="text-xs text-gray-500">Mejor día</p>
+              <p className="font-semibold">{commercialSummary.bestDay ?? "-"}</p>
+              <p className="text-[10px] text-gray-400">{formatPrice(commercialSummary.bestDayRevenue)} · {commercialSummary.bestDayOrders} ped.</p>
+              <p className="text-[10px] text-gray-400 mt-1">Día con mayor facturación del período, con su importe y los pedidos de ese día. Sin comparación: es un día concreto, no un promedio.</p>
+            </div>
           </div>
+          <p className="text-[10px] text-gray-400 mt-3">Las fechas se agrupan en hora argentina (UTC-3). &ldquo;vs ant.&rdquo; = variación respecto del período inmediatamente anterior de la misma duración; si no hay datos previos muestra &ldquo;s/d&rdquo;.</p>
+          </>
         )}
       </div>
 

@@ -619,11 +619,13 @@ export default function AdminDashboard() {
           title="Productos más vendidos"
           rows={productsRank?.top ?? []}
           emptyText="Sin ventas en el período."
+          variant="top"
         />
         <ProductsRankCard
           title="Productos menos vendidos"
           rows={productsRank?.least ?? []}
-          emptyText="Sin productos con ventas en el período."
+          emptyText="Sin productos en el período."
+          variant="least"
         />
       </div>
 
@@ -849,11 +851,26 @@ function fmtPct(v: number | null): string {
   return `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
 }
 
-function ProductsRankCard({ title, rows, emptyText }: { title: string; rows: ProductRank[]; emptyText: string }) {
+function ProductsRankCard({
+  title,
+  rows,
+  emptyText,
+  variant,
+}: {
+  title: string;
+  rows: ProductRank[];
+  emptyText: string;
+  variant: "top" | "least";
+}) {
+  const isLeast = variant === "least";
   return (
     <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
       <h3 className="text-lg font-semibold text-gray-900 mb-1">{title}</h3>
-      <p className="text-[10px] text-gray-400 mb-3">10 primeros · unidades vendidas (pedidos válidos) · importe total · sin ventas no se mezclan.</p>
+      <p className="text-[10px] text-gray-400 mb-3">
+        {isLeast
+          ? "Hasta 10 productos · de menor a mayor unidades vendidas · incluye los que no vendieron nada (0 u.)."
+          : "Hasta 10 productos · de mayor a menor unidades vendidas · sólo productos con ventas."}
+      </p>
       {rows.length === 0 ? (
         <p className="text-sm text-gray-500">{emptyText}</p>
       ) : (
@@ -866,7 +883,10 @@ function ProductsRankCard({ title, rows, emptyText }: { title: string; rows: Pro
               </div>
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-medium text-gray-900 truncate">{p.name}</p>
-                <p className="text-xs text-gray-500">{p.brandName} · {p.unitsSold} u. · {p.orderCount} pedidos</p>
+                <p className="text-xs text-gray-500">
+                  {p.brandName ? `${p.brandName} · ` : ""}
+                  {p.unitsSold} u. · {p.orderCount} pedidos{p.unitsSold === 0 ? " · sin ventas" : ""}
+                </p>
               </div>
               <div className="text-right">
                 <p className="text-sm font-medium">{formatPrice(p.revenue)}</p>
@@ -876,6 +896,35 @@ function ProductsRankCard({ title, rows, emptyText }: { title: string; rows: Pro
           ))}
         </div>
       )}
+      <div className="mt-4 pt-3 border-t border-gray-100 text-[10px] text-gray-400 space-y-1">
+        <p>
+          <span className="font-medium text-gray-500">Qué hace:</span>{" "}
+          {isLeast
+            ? "ordena todos los productos activos por unidades vendidas de menor a mayor y muestra los 10 primeros, es decir los que menos vendieron en el período elegido."
+            : "ordena los productos con ventas por unidades vendidas de mayor a menor y muestra los 10 primeros, es decir los que más vendieron en el período elegido."}
+        </p>
+        <p>
+          <span className="font-medium text-gray-500">Cada fila muestra:</span> el puesto en el ranking, la
+          foto del producto, el nombre y la marca; luego{" "}
+          <span className="font-medium text-gray-500">unidades vendidas</span> (total de botellas vendidas
+          del producto en el período),{" "}
+          <span className="font-medium text-gray-500">pedidos</span> (en cuántos pedidos distintos
+          apareció) y, a la derecha,{" "}
+          <span className="font-medium text-gray-500">importe total</span> = plata que facturó ese producto
+          (precio × unidades, sin envío).
+        </p>
+        <p>
+          <span className="font-medium text-gray-500">El % de abajo del importe</span> es la{" "}
+          <span className="font-medium text-gray-500">participación</span>: qué porcentaje de la facturación
+          total del período representó ese producto. Ej: si el período facturó $1.000.000 y este producto
+          $250.000, muestra 25.0%. No es margen de ganancia ni crecimiento.
+        </p>
+        <p>
+          <span className="font-medium text-gray-500">Qué cuenta:</span> sólo pedidos válidos (no entran
+          cancelados, expirados, rechazados ni reembolsados). Empates en unidades: primero quien facturó
+          más, después orden alfabético. Fecha de creación del pedido en hora argentina.
+        </p>
+      </div>
     </div>
   );
 }

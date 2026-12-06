@@ -556,22 +556,59 @@ export async function getProductRanking(
     share: totalRevenue > 0 ? (e.revenue / totalRevenue) * 100 : 0,
   }));
 
-  const top = [...ranking].sort((a, b) => b.unitsSold - a.unitsSold).slice(0, 10);
-  const least = [...ranking].sort((a, b) => a.unitsSold - b.unitsSold).slice(0, 10);
-  const topRevenue = [...ranking].sort((a, b) => b.revenue - a.revenue).slice(0, 10);
-  // Ranking completo (todos los productos con ventas), ordenado por unidades.
-  const all = [...ranking].sort((a, b) => b.unitsSold - a.unitsSold);
+  // Orden determinista y estable: unidades, luego facturación, luego nombre.
+  // Sin el desempate, dos productos con las mismas unidades quedaban en un
+  // orden arbitrario (dependía del orden de llegada de los pedidos).
+  const byUnitsDesc = (a: ProductRanking, b: ProductRanking) =>
+    b.unitsSold - a.unitsSold ||
+    b.revenue - a.revenue ||
+    a.name.localeCompare(b.name);
 
-  // Productos sin ventas: todos los activos menos los que aparecen.
+  const top = [...ranking].sort(byUnitsDesc).slice(0, 10);
+  const topRevenue = [...ranking]
+    .sort(
+      (a, b) =>
+        b.revenue - a.revenue ||
+        b.unitsSold - a.unitsSold ||
+        a.name.localeCompare(b.name)
+    )
+    .slice(0, 10);
+  // Ranking completo (todos los productos con ventas), ordenado por unidades.
+  const all = [...ranking].sort(byUnitsDesc);
+
+  // Productos activos: los que vendieron + los que no vendieron nada.
   const admin = getSupabaseAdmin();
   const { data: allProducts } = await admin
     .from("products")
-    .select("id, name, is_active")
+    .select("id, name, brand_name, image, is_active")
     .eq("is_active", true);
   const soldIds = new Set(agg.keys());
-  const noSales = (allProducts ?? [])
+  const zeroSales: ProductRanking[] = (allProducts ?? [])
     .filter((p: any) => !soldIds.has(p.id))
-    .map((p: any) => p.name);
+    .map((p: any) => ({
+      productId: p.id,
+      name: p.name ?? "",
+      brandName: p.brand_name ?? "",
+      imageUrl: Array.isArray(p.image) ? (p.image[0] ?? null) : (p.image ?? null),
+      unitsSold: 0,
+      orderCount: 0,
+      revenue: 0,
+      share: 0,
+    }));
+  const noSales = zeroSales.map((r) => r.name);
+
+  // "Menos vendidos": TODOS los activos de menor a mayor. Los que no vendieron
+  // nada (0 unidades) son los que menos vendieron y van primero; si no se
+  // incluyeran, el ranking mostraría productos que sí vendieron por debajo de
+  // los que no vendieron ningún unidad.
+  const least = [...ranking, ...zeroSales]
+    .sort(
+      (a, b) =>
+        a.unitsSold - b.unitsSold ||
+        a.revenue - b.revenue ||
+        a.name.localeCompare(b.name)
+    )
+    .slice(0, 10);
 
   return { top, least, noSales, topRevenue, all };
 }

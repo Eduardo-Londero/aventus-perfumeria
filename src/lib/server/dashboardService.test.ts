@@ -567,6 +567,79 @@ describe("getProductRanking", () => {
     expect(r.topRevenue.map((p) => p.productId)).toEqual(["p3", "p1", "p2"]);
     expect(r.noSales).toEqual(["Oud"]); // P4 activo sin ventas; P5 inactivo no aparece
   });
+
+  it("menos vendidos incluye los activos sin ventas primero y respeta el corte en 10", async () => {
+    const r = await getProductRanking(FROM, TO);
+
+    // Los que menos vendieron son los que no vendieron nada (0 unidades).
+    expect(r.least[0]).toMatchObject({ productId: "p4", unitsSold: 0, orderCount: 0, revenue: 0, share: 0 });
+    // De menor a mayor: 0 (Oud), 1 (Sauvage), 2 (Aventus), 5 (Bleu).
+    expect(r.least.map((p) => p.productId)).toEqual(["p4", "p2", "p1", "p3"]);
+    // El inactivo no entra ni en el ranking ni en "sin ventas".
+    expect(r.least.some((p) => p.productId === "p5")).toBe(false);
+    expect(r.least.length).toBeLessThanOrEqual(10);
+    expect(r.top.length).toBeLessThanOrEqual(10);
+  });
+
+  it("desempata empates por facturación y después alfabéticamente (orden estable)", async () => {
+    // P2 y "empate" venden 1 u. cada uno; gana quien facturó más.
+    h.state.db.products.push({ id: "p6", name: "Empate", stock: 5, is_active: true, cost_cents: null });
+    h.state.db.orders.push(
+      order({
+        id: "o9",
+        createdAt: "2026-11-10T12:00:00.000Z",
+        payment: "paid",
+        fulfillment: "processing",
+        shipping: "sin_preparar",
+        method: "mercadopago",
+        subtotalCents: 100,
+        items: [item({ productId: "p6", name: "Empate", brand: "Marca", quantity: 1, unitPriceCents: 100, costCents: null })],
+      })
+    );
+
+    const r = await getProductRanking(FROM, TO);
+
+    // 1 u.: Sauvage facturó $500 vs Empate $100 → Sauvage va primero.
+    const oneUnit = r.top.filter((p) => p.unitsSold === 1).map((p) => p.productId);
+    expect(oneUnit).toEqual(["p2", "p6"]);
+    // El corte superior sigue en 10 y el orden global es descendente por unidades.
+    expect(r.top.length).toBeLessThanOrEqual(10);
+    const units = r.top.map((p) => p.unitsSold);
+    expect([...units].sort((a, b) => b - a)).toEqual(units);
+    // "Menos vendidos" también queda ordenado de menor a mayor con el empate.
+    const leastUnits = r.least.map((p) => p.unitsSold);
+    expect([...leastUnits].sort((a, b) => a - b)).toEqual(leastUnits);
+  });
+
+  it("corta ambos rankings en 10 como máximo con más de 10 productos", async () => {
+    for (let i = 1; i <= 15; i++) {
+      h.state.db.products.push({ id: `bulk${i}`, name: `Bulk ${String(i).padStart(2, "0")}`, stock: 5, is_active: true, cost_cents: null });
+      h.state.db.orders.push(
+        order({
+          id: `obulk${i}`,
+          createdAt: "2026-11-15T12:00:00.000Z",
+          payment: "paid",
+          fulfillment: "processing",
+          shipping: "sin_preparar",
+          method: "mercadopago",
+          subtotalCents: 100 * i,
+          items: [item({ productId: `bulk${i}`, name: `Bulk ${String(i).padStart(2, "0")}`, brand: "Marca", quantity: i, unitPriceCents: 100, costCents: null })],
+        })
+      );
+    }
+
+    const r = await getProductRanking(FROM, TO);
+
+    expect(r.top).toHaveLength(10);
+    expect(r.least).toHaveLength(10);
+    expect(r.top[0].productId).toBe("bulk15"); // 15 u. es lo más vendido
+    expect(r.least[0].productId).toBe("p4"); // 0 u. es lo menos vendido
+    // "Menos vendidos" queda en orden ascendente por unidades y con el mínimo real (0 u.).
+    const leastUnits = r.least.map((p) => p.unitsSold);
+    expect([...leastUnits].sort((a, b) => a - b)).toEqual(leastUnits);
+    expect(leastUnits[0]).toBe(0);
+    expect(Math.max(...leastUnits)).toBeLessThan(r.top[0].unitsSold);
+  });
 });
 
 describe("getPaymentMethods", () => {

@@ -31,10 +31,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => {
-  type FakeDb = { orders: any[]; products: any[]; order_activity_log: any[] };
+  type FakeDb = { orders: any[]; products: any[]; order_activity_log: any[]; brands: any[] };
 
   const state: { db: FakeDb } = {
-    db: { orders: [], products: [], order_activity_log: [] },
+    db: { orders: [], products: [], order_activity_log: [], brands: [] },
+  };
+
+  /** Columnas reales por tabla: un select inválido devuelve error 400 como PostgREST. */
+  const TABLE_COLUMNS: Record<string, string[]> = {
+    products: ["id", "name", "brand_id", "images", "is_active", "stock", "cost_cents"],
+    brands: ["id", "slug", "name", "image_url", "is_active"],
   };
 
   class FakeQuery {
@@ -85,20 +91,25 @@ const h = vi.hoisted(() => {
       return this;
     }
 
-    /** Proyecta las columnas pedidas dentro de order_items (como PostgREST). */
+    /** Proyecta las columnas pedidas, como PostgREST (si no, un select inválido pasaría). */
     private project(row: any): any {
-      if (this.table !== "orders") return row;
-      if (!/order_items\s*\(/.test(this.selectCols)) return row;
-      const inner = this.selectCols.match(/order_items\s*\(([^)]*)\)/)?.[1] ?? "";
-      const cols = inner.split(",").map((c) => c.trim()).filter(Boolean);
-      return {
-        ...row,
-        order_items: (row.order_items ?? []).map((item: any) => {
-          const out: any = {};
-          for (const col of cols) out[col] = item[col];
-          return out;
-        }),
-      };
+      if (!this.selectCols) return row;
+      if (this.table === "orders" && /order_items\s*\(/.test(this.selectCols)) {
+        const inner = this.selectCols.match(/order_items\s*\(([^)]*)\)/)?.[1] ?? "";
+        const cols = inner.split(",").map((c) => c.trim()).filter(Boolean);
+        return {
+          ...row,
+          order_items: (row.order_items ?? []).map((item: any) => {
+            const out: any = {};
+            for (const col of cols) out[col] = item[col];
+            return out;
+          }),
+        };
+      }
+      const cols = this.selectCols.split(",").map((c) => c.trim()).filter(Boolean);
+      const out: any = {};
+      for (const col of cols) out[col] = row[col];
+      return out;
     }
 
     private matches(row: any): boolean {
@@ -114,6 +125,22 @@ const h = vi.hoisted(() => {
     }
 
     then(onFulfilled: any, onRejected: any) {
+      // Reproduce el error de PostgREST ante columnas inexistentes (HTTP 400).
+      const known = TABLE_COLUMNS[this.table];
+      if (known && this.selectCols) {
+        const requested = this.selectCols
+          .replace(/order_items\s*\([^)]*\)/g, "")
+          .split(",")
+          .map((c) => c.trim())
+          .filter(Boolean);
+        const bad = requested.find((c) => !known.includes(c.split("(")[0].trim()));
+        if (bad) {
+          return Promise.resolve({
+            data: null,
+            error: { code: "42703", message: `column ${this.table}.${bad} does not exist` },
+          }).then(onFulfilled, onRejected);
+        }
+      }
       let rows = [...((state.db as any)[this.table] ?? [])].filter((r) =>
         this.matches(r)
       );
@@ -212,11 +239,16 @@ function order(o: {
 beforeEach(() => {
   h.state.db = {
     products: [
-      { id: "p1", name: "Aventus", stock: 10, is_active: true, cost_cents: 60000 },
-      { id: "p2", name: "Sauvage", stock: 3, is_active: true, cost_cents: null },
-      { id: "p3", name: "Bleu", stock: 0, is_active: true, cost_cents: 40000 },
-      { id: "p4", name: "Oud", stock: 20, is_active: true, cost_cents: 50000 },
-      { id: "p5", name: "Inactivo", stock: 0, is_active: false, cost_cents: null },
+      { id: "p1", name: "Aventus", brand_id: "creed", images: ["https://cdn.example.com/p1.avif"], stock: 10, is_active: true, cost_cents: 60000 },
+      { id: "p2", name: "Sauvage", brand_id: "dior", images: null, stock: 3, is_active: true, cost_cents: null },
+      { id: "p3", name: "Bleu", brand_id: "chanel", images: ["https://cdn.example.com/p3.avif"], stock: 0, is_active: true, cost_cents: 40000 },
+      { id: "p4", name: "Oud", brand_id: "creed", images: ["https://cdn.example.com/p4.avif"], stock: 20, is_active: true, cost_cents: 50000 },
+      { id: "p5", name: "Inactivo", brand_id: null, images: null, stock: 0, is_active: false, cost_cents: null },
+    ],
+    brands: [
+      { id: "creed", slug: "creed", name: "Creed", image_url: null, is_active: true },
+      { id: "dior", slug: "dior", name: "Dior", image_url: null, is_active: true },
+      { id: "chanel", slug: "chanel", name: "Chanel", image_url: null, is_active: true },
     ],
     order_activity_log: [
       {
@@ -572,13 +604,24 @@ describe("getProductRanking", () => {
     const r = await getProductRanking(FROM, TO);
 
     // Los que menos vendieron son los que no vendieron nada (0 unidades).
-    expect(r.least[0]).toMatchObject({ productId: "p4", unitsSold: 0, orderCount: 0, revenue: 0, share: 0 });
+    expect(r.least[0]).toMatchObject({
+      productId: "p4",
+      name: "Oud",
+      brandName: "Creed", // resuelta desde brands vía brand_id (columna real)
+      imageUrl: "https://cdn.example.com/p4.avif", // primer elemento de images[]
+      unitsSold: 0,
+      orderCount: 0,
+      revenue: 0,
+      share: 0,
+    });
     // De menor a mayor: 0 (Oud), 1 (Sauvage), 2 (Aventus), 5 (Bleu).
     expect(r.least.map((p) => p.productId)).toEqual(["p4", "p2", "p1", "p3"]);
     // El inactivo no entra ni en el ranking ni en "sin ventas".
     expect(r.least.some((p) => p.productId === "p5")).toBe(false);
     expect(r.least.length).toBeLessThanOrEqual(10);
     expect(r.top.length).toBeLessThanOrEqual(10);
+    // La consulta usa columnas reales: si fallara, "sin ventas" se perdería.
+    expect(r.noSales).toEqual(["Oud"]);
   });
 
   it("desempata empates por facturación y después alfabéticamente (orden estable)", async () => {

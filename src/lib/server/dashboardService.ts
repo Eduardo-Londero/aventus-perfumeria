@@ -577,19 +577,42 @@ export async function getProductRanking(
   const all = [...ranking].sort(byUnitsDesc);
 
   // Productos activos: los que vendieron + los que no vendieron nada.
+  // Columnas REALES de products: brand_id (FK a brands) e images (array).
+  // Antes se pedía brand_name/image, PostgREST respondía 400 y, al no
+  // chequear el error, los sin ventas se perdían del ranking en silencio.
   const admin = getSupabaseAdmin();
-  const { data: allProducts } = await admin
-    .from("products")
-    .select("id, name, brand_name, image, is_active")
-    .eq("is_active", true);
+  let allProducts: any[] | null;
+  let productsError: any;
+  {
+    const res = await admin
+      .from("products")
+      .select("id, name, brand_id, images, is_active")
+      .eq("is_active", true);
+    allProducts = res.data;
+    productsError = res.error;
+  }
+  if (productsError) {
+    // Fallback mínimo: al menos los nombres para no perder el ranking.
+    const fallback = await admin
+      .from("products")
+      .select("id, name, is_active")
+      .eq("is_active", true);
+    allProducts = fallback.data;
+    productsError = fallback.error;
+    if (productsError) throw new Error(productsError.message);
+  }
+  const { data: brandRows } = await admin.from("brands").select("id, name");
+  const brandNameById = new Map<string, string>(
+    (brandRows ?? []).map((b: any) => [b.id, b.name])
+  );
   const soldIds = new Set(agg.keys());
   const zeroSales: ProductRanking[] = (allProducts ?? [])
     .filter((p: any) => !soldIds.has(p.id))
     .map((p: any) => ({
       productId: p.id,
       name: p.name ?? "",
-      brandName: p.brand_name ?? "",
-      imageUrl: Array.isArray(p.image) ? (p.image[0] ?? null) : (p.image ?? null),
+      brandName: p.brand_id ? (brandNameById.get(p.brand_id) ?? p.brand_id) : "",
+      imageUrl: Array.isArray(p.images) ? (p.images[0] ?? null) : null,
       unitsSold: 0,
       orderCount: 0,
       revenue: 0,

@@ -322,10 +322,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
 
         const safeNext =
-          nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")
+          nextPath &&
+          nextPath.startsWith("/") &&
+          !nextPath.startsWith("//") &&
+          !nextPath.startsWith("/\\") &&
+          !/^[a-z][a-z0-9+.-]*:/i.test(nextPath)
             ? nextPath
             : "/mi-cuenta";
 
+        // `next` se conserva en `redirectTo`; `/auth/callback` lo vuelve a
+        // validar y hace `router.replace(safeNext)` sin pasar por `/login`.
         const redirectTo = `${window.location.origin}/auth/callback?next=${encodeURIComponent(
           safeNext
         )}`;

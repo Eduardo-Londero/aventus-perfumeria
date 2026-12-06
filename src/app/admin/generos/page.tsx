@@ -4,9 +4,11 @@ import { useState } from "react";
 import { useToast } from "@/context/ToastContext";
 import { dbGenders, dbProducts, Gender } from "@/lib/db";
 import { useCatalogSync } from "@/hooks/useCatalogSync";
+import { useConfirm } from "@/hooks/useConfirm";
 
 export default function AdminGenerosPage() {
   const { showToast } = useToast();
+  const { confirm, dialog } = useConfirm();
   const [genders, setGenders] = useState<Gender[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingGender, setEditingGender] = useState<Gender | null>(null);
@@ -48,13 +50,13 @@ export default function AdminGenerosPage() {
     }
   };
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
     const productCount = dbGenders.getProductCount(id);
     if (productCount > 0) {
       showToast(`No se puede eliminar: tiene ${productCount} productos asociados`, "error");
       return;
     }
-    if (confirm("¿Seguro que querés eliminar este género?")) {
+    if (await confirm("¿Seguro que querés eliminar este género?")) {
       dbGenders.delete(id);
       setGenders(dbGenders.getAll());
       showToast("Género eliminado correctamente");
@@ -157,6 +159,7 @@ export default function AdminGenerosPage() {
           </div>
         </div>
       )}
+      {dialog}
     </div>
   );
 }

@@ -6,9 +6,11 @@ import { useToast } from "@/context/ToastContext";
 import { dbCategories, dbProducts, Category } from "@/lib/db";
 import { useCatalogSync } from "@/hooks/useCatalogSync";
 import ImageField from "@/components/ui/ImageField";
+import { useConfirm } from "@/hooks/useConfirm";
 
 export default function AdminCategoriasPage() {
   const { showToast } = useToast();
+  const { confirm, dialog } = useConfirm();
   const [categories, setCategories] = useState<Category[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
@@ -54,13 +56,13 @@ export default function AdminCategoriasPage() {
     }
   };
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
     const productCount = dbCategories.getProductCount(id);
     if (productCount > 0) {
       showToast(`No se puede eliminar: tiene ${productCount} productos asociados`, "error");
       return;
     }
-    if (confirm("¿Seguro que querés eliminar esta categoría?")) {
+    if (await confirm("¿Seguro que querés eliminar esta categoría?")) {
       dbCategories.delete(id);
       setCategories(dbCategories.getAll());
       showToast("Categoría eliminada correctamente");
@@ -176,6 +178,7 @@ export default function AdminCategoriasPage() {
           </div>
         </div>
       )}
+      {dialog}
     </div>
   );
 }

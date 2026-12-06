@@ -813,7 +813,7 @@ export interface Profitability {
   revenue: number;
   /** Envío cobrado en esos pedidos (informativo; no se descuenta su costo). */
   shippingRevenue: number;
-  /** Costo de adquisición histórico (snapshot `order_items.cost_cents`) de unidades vendidas. */
+  /** Costo de adquisición: snapshot `order_items.cost_cents`, o si es NULL el costo ACTUAL de `products.cost_cents`. */
   cost: number;
   /** Ganancia BRUTA = facturación - costo de adquisición. NO es ganancia neta. */
   grossProfit: number;
@@ -828,7 +828,7 @@ export interface Profitability {
   ordersWithoutCost: number;
   /** % de pedidos válidos con costo completo. */
   coveragePct: number;
-  /** Unidades sin costo histórico (`order_items.cost_cents` NULL) no se asumen 0. */
+  /** Unidades sin costo (ni snapshot ni `products.cost_cents`) no se asumen 0. */
   unitsCostUnknown: number;
 }
 
@@ -841,6 +841,23 @@ export async function getProfitability(
   // reembolsadas). `Cobrado` es métrica aparte; no se mezcla con facturación.
   const valid = orders.filter(isValidSale);
 
+  // Costo de adquisición: primero el snapshot histórico del ítem
+  // (`order_items.cost_cents`, el vigente al momento de la venta) y, si es
+  // NULL (pedidos anteriores a la migración 0014), el costo ACTUAL del
+  // producto. Sin eso, cargar costos en el catálogo no movía este cuadro
+  // porque todos los ítems históricos tienen el snapshot en NULL.
+  const admin = getSupabaseAdmin();
+  const { data: costRows } = await admin
+    .from("products")
+    .select("id, cost_cents");
+  const costByProductId = new Map<string, number>(
+    (costRows ?? [])
+      .filter((p: any) => p.cost_cents != null)
+      .map((p: any) => [p.id, p.cost_cents as number])
+  );
+  const unitCostOf = (it: any): number | null =>
+    it.cost_cents != null ? it.cost_cents : (costByProductId.get(it.product_id) ?? null);
+
   let revenue = 0;
   let shippingRevenue = 0;
   let cost = 0;
@@ -851,7 +868,7 @@ export async function getProfitability(
   for (const o of valid) {
     const items = o.order_items ?? [];
     const fullyCosted =
-      items.length > 0 && items.every((it: any) => it.cost_cents != null);
+      items.length > 0 && items.every((it: any) => unitCostOf(it) != null);
 
     if (!fullyCosted) {
       // Si falta el costo de un solo ítem, el pedido NO entra ni en facturación
@@ -859,7 +876,7 @@ export async function getProfitability(
       // desconocido NO se asume 0.
       ordersWithoutCost += 1;
       unitsCostUnknown += items.reduce(
-        (a: number, it: any) => a + (it.cost_cents == null ? (it.quantity ?? 0) : 0),
+        (a: number, it: any) => a + (unitCostOf(it) == null ? (it.quantity ?? 0) : 0),
         0
       );
       continue;
@@ -873,7 +890,7 @@ export async function getProfitability(
     );
     shippingRevenue += o.shipping_cents ?? 0;
     for (const it of items) {
-      cost += (it.cost_cents ?? 0) * (it.quantity ?? 0);
+      cost += (unitCostOf(it) ?? 0) * (it.quantity ?? 0);
     }
   }
 

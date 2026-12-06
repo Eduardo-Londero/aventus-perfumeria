@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Image from "next/image";
 import { useToast } from "@/context/ToastContext";
+import { useConfirm } from "@/hooks/useConfirm";
 import { dbProducts } from "@/lib/db";
 import { formatPrice } from "@/config/site";
 import { useCatalogSync } from "@/hooks/useCatalogSync";
@@ -66,6 +67,7 @@ interface OrderItemDraft {
 
 export default function AdminPedidosPage() {
   const { showToast } = useToast();
+  const { confirm, dialog } = useConfirm();
   const [products, setProducts] = useState<Product[]>([]);
   useCatalogSync(() => setProducts(dbProducts.getAll()));
 
@@ -565,7 +567,7 @@ export default function AdminPedidosPage() {
                     size="sm"
                     variant="secondary"
                     onClick={async () => {
-                      if (!confirm("¿Reembolsar el pago en Mercado Pago? Se cancelará el pedido y se liberará el stock.")) return;
+                      if (!(await confirm("¿Reembolsar el pago en Mercado Pago? Se cancelará el pedido y se liberará el stock."))) return;
                       try {
                         const res = await fetch(`/api/admin/orders/${encodeURIComponent(selected.id)}/refund`, { method: "POST" });
                         const data = await res.json();
@@ -666,7 +668,7 @@ export default function AdminPedidosPage() {
                     Descargar rótulo
                   </Button>
                 )}
-                {!selected.shippingTrackingCode && (
+                {!selected.shippingTrackingCode && selected.shippingCarrier !== "Andreani" && (
                   <Button
                     size="sm"
                     variant="secondary"
@@ -682,7 +684,12 @@ export default function AdminPedidosPage() {
                           showToast(data?.message || "No se pudo generar el envío", "error");
                           return;
                         }
-                        showToast(`Envío creado. Tracking: ${data.trackingCode}`, "success");
+                        showToast(
+                          data.trackingCode
+                            ? `Envío creado. Tracking: ${data.trackingCode}`
+                            : data.message || "Envío creado en Andreani",
+                          "success"
+                        );
                         await load();
                         const r = await fetch(`/api/admin/orders/${encodeURIComponent(selected.id)}`);
                         const d = await r.json();
@@ -704,9 +711,6 @@ export default function AdminPedidosPage() {
                     <option key={k} value={k}>{v}</option>
                   ))}
                 </select>
-                <Button size="sm" variant="secondary" onClick={() => patchOrder(selected.id, { shipping: { status: "despachado" } }, "Marcado como despachado")}>
-                  Marcar despachado
-                </Button>
               </div>
               <textarea
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
@@ -751,8 +755,8 @@ export default function AdminPedidosPage() {
                 {["no-concretado", "confirmado", "enviado", "entregado", "cancelado"].map((s) => (
                   <button
                     key={s}
-                    onClick={() => {
-                      if (s === "cancelado" && !confirm("¿Cancelar el pedido? Se liberará el stock.")) return;
+                    onClick={async () => {
+                      if (s === "cancelado" && !(await confirm("¿Cancelar el pedido? Se liberará el stock."))) return;
                       patchOrder(selected.id, { status: s }, `Estado: ${s}`);
                     }}
                     className={`px-3 py-1 text-xs rounded-full border ${selected.status === s ? "bg-gold-600 text-white border-gold-600" : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"}`}
@@ -892,6 +896,7 @@ export default function AdminPedidosPage() {
           </div>
         </div>
       </Modal>
+      {dialog}
     </div>
   );
 }

@@ -15,6 +15,7 @@ import {
   Product,
 } from "@/lib/db";
 import { useCatalogSync } from "@/hooks/useCatalogSync";
+import { useConfirm } from "@/hooks/useConfirm";
 import ImageField from "@/components/ui/ImageField";
 
 type StockFilter = "all" | "out" | "low" | "available" | "high";
@@ -22,6 +23,7 @@ type SortOption = "stock-desc" | "stock-asc" | "name-asc" | "name-desc" | "price
 
 export default function AdminProductosPage() {
   const { showToast } = useToast();
+  const { confirm, dialog } = useConfirm();
   const searchParams = useSearchParams();
   const [products, setProducts] = useState<Product[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -160,7 +162,7 @@ export default function AdminProductosPage() {
     return result;
   }, [products, searchQuery, stockFilter, lowStockThreshold, sortBy, brandFilter, genderFilter, categoryFilter, statusFilter, offerFilter]);
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
     const product = products.find((p) => p.id === id);
     if (!product) return;
 
@@ -171,7 +173,7 @@ export default function AdminProductosPage() {
 
     if (hasOrders) {
       // Si tiene pedidos, desactivar en lugar de eliminar
-      if (confirm("Este producto tiene pedidos asociados. ¿Desea desactivarlo en lugar de eliminarlo?")) {
+      if (await confirm("Este producto tiene pedidos asociados. ¿Desea desactivarlo en lugar de eliminarlo?")) {
         dbProducts.update(id, { isActive: false });
         setProducts(dbProducts.getAll());
         showToast("Producto desactivado (tiene pedidos asociados)", "info");
@@ -523,6 +525,7 @@ export default function AdminProductosPage() {
           onClose={() => setIsModalOpen(false)}
         />
       )}
+      {dialog}
     </div>
   );
 }

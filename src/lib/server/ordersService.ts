@@ -105,6 +105,26 @@ function domainToDbStatus(status: OrderStatus, currentPayment?: string): { payme
 // Creación manual
 // ---------------------------------------------------------------------------
 
+/**
+ * `products` NO tiene `brand_name` ni `image` (columnas reales: `brand_id` y
+ * `images`). Pedirlas hacía que PostgREST devolviera 400 y el alta manual de
+ * pedidos fallara siempre con "column products.brand_name does not exist".
+ * La marca se resuelve desde `brands` y la foto es `images[0]`.
+ */
+function firstImage(images: unknown): string | null {
+  if (Array.isArray(images)) return (images[0] as string) ?? null;
+  return typeof images === "string" && images ? images : null;
+}
+
+async function loadBrandNames(admin: any, products: any[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const ids = [...new Set(products.map((p) => p?.brand_id).filter(Boolean))] as string[];
+  if (ids.length === 0) return out;
+  const { data } = await admin.from("brands").select("id, name").in("id", ids);
+  for (const b of data ?? []) out.set(b.id, b.name);
+  return out;
+}
+
 export async function createManualOrder(
   input: ManualOrderInput,
   actor: string
@@ -115,30 +135,36 @@ export async function createManualOrder(
   const productIds = input.items.map((i) => i.productId);
   const { data: products, error: pErr } = await admin
     .from("products")
-    .select("id, name, brand_id, brand_name, image, size, price_cents, stock, is_active")
+    .select("id, name, brand_id, images, size, price_cents, stock, sold_count, is_active")
     .in("id", productIds);
   if (pErr) throw new Error(`No se pudieron leer los productos: ${pErr.message}`);
 
   const byId = new Map((products ?? []).map((p: any) => [p.id, p]));
+  const brandNames = await loadBrandNames(admin, products ?? []);
   const itemRows: any[] = [];
   let subtotalCents = 0;
+  // Cantidades acumuladas por producto: sin esto, dos ítems del mismo producto
+  // se validaban y descontaban por separado con el stock LECTO al inicio.
+  const qtyByProduct = new Map<string, number>();
 
   for (const it of input.items) {
     const p = byId.get(it.productId);
     if (!p) throw new Error(`Producto no encontrado: ${it.productId}`);
     if (!p.is_active) throw new Error(`El producto "${p.name}" está inactivo.`);
     const qty = Math.max(1, Math.floor(it.quantity || 1));
-    if (qty > (p.stock ?? 0)) {
+    const accumulated = (qtyByProduct.get(it.productId) ?? 0) + qty;
+    if (accumulated > (p.stock ?? 0)) {
       throw new Error(`Stock insuficiente para "${p.name}" (disponible: ${p.stock}).`);
     }
+    qtyByProduct.set(it.productId, accumulated);
     const unitPrice = p.price_cents ?? 0;
     const lineTotal = unitPrice * qty;
     subtotalCents += lineTotal;
     itemRows.push({
       product_id: p.id,
       name: p.name,
-      brand_name: p.brand_name ?? p.brand_id ?? "",
-      image_url: Array.isArray(p.image) ? p.image[0] : (p.image ?? null),
+      brand_name: brandNames.get(p.brand_id) ?? p.brand_id ?? "",
+      image_url: firstImage(p.images),
       size: p.size ?? null,
       quantity: qty,
       unit_price_cents: unitPrice,
@@ -211,14 +237,17 @@ export async function createManualOrder(
     throw new Error(`No se pudieron guardar los items: ${iErr.message}`);
   }
 
-  // 6. Reservar stock
-  for (const it of input.items) {
-    const p = byId.get(it.productId);
-    const qty = Math.max(1, Math.floor(it.quantity || 1));
+  // 6. Reservar stock (una actualización por producto con la cantidad TOTAL).
+  //    `stock >= 0` es CHECK de la tabla: no se puede bajar de 0.
+  for (const [productId, totalQty] of qtyByProduct) {
+    const p = byId.get(productId);
     const { error: sErr } = await admin
       .from("products")
-      .update({ stock: (p.stock ?? 0) - qty, sold_count: (p.sold_count ?? 0) + qty })
-      .eq("id", it.productId);
+      .update({
+        stock: Math.max(0, (p.stock ?? 0) - totalQty),
+        sold_count: (p.sold_count ?? 0) + totalQty,
+      })
+      .eq("id", productId);
     if (sErr) console.error("stock reserve error", sErr.message);
   }
 
@@ -507,6 +536,42 @@ export async function updateOrder(
           metadata: { reason: "cancelled" },
         });
       }
+
+      // Re-activar un pedido cancelado → volver a reservar el stock.
+      // Sin esto el pedido queda activo pero con el stock ya devuelto: la
+      // misma unidad podría venderse dos veces y, como `stock_released`
+      // queda en true, una futura cancelación no devolvería nada (caso
+      // real: AV-1067, cancelado y re-activado 8 segundos después).
+      const leavingCancelled =
+        current.fulfillment_status === "cancelled" &&
+        db.fulfillment_status !== "cancelled";
+      if (leavingCancelled && current.stock_released) {
+        const { data: reholdItems } = await admin
+          .from("order_items")
+          .select("product_id, quantity")
+          .eq("order_id", orderId);
+        for (const it of reholdItems ?? []) {
+          const { data: prod } = await admin
+            .from("products")
+            .select("stock, sold_count")
+            .eq("id", it.product_id)
+            .single();
+          if (prod) {
+            // `stock >= 0` es CHECK de la tabla: no se puede bajar de 0.
+            await admin.from("products").update({
+              stock: Math.max(0, (prod.stock ?? 0) - it.quantity),
+              sold_count: (prod.sold_count ?? 0) + it.quantity,
+            }).eq("id", it.product_id);
+          }
+        }
+        patch.stock_released = false;
+        activity.push({
+          event_type: "stock_reheld",
+          field: "stock_released",
+          old_value: "true",
+          new_value: "false",
+        });
+      }
     }
   }
 
@@ -525,13 +590,18 @@ export async function updateOrder(
         }
       }
     }
-    // borrar items viejos
+    // borrar items viejos (el stock de ellos ya se devolvió arriba)
     await admin.from("order_items").delete().eq("order_id", orderId);
 
     // snapshot nuevos
     const productIds = input.items.map((i) => i.productId);
-    const { data: products } = await admin.from("products").select("id, name, brand_id, brand_name, image, size, price_cents, stock, is_active").in("id", productIds);
+    const { data: products, error: pErr } = await admin
+      .from("products")
+      .select("id, name, brand_id, images, size, price_cents, stock, sold_count, is_active")
+      .in("id", productIds);
+    if (pErr) throw new Error(`No se pudieron leer los productos: ${pErr.message}`);
     const byId = new Map((products ?? []).map((p: any) => [p.id, p]));
+    const brandNames = await loadBrandNames(admin, products ?? []);
     const newItems: any[] = [];
     let newSubtotal = 0;
     for (const it of input.items) {
@@ -543,8 +613,8 @@ export async function updateOrder(
         order_id: orderId,
         product_id: p.id,
         name: p.name,
-        brand_name: p.brand_name ?? p.brand_id ?? "",
-        image_url: Array.isArray(p.image) ? p.image[0] : (p.image ?? null),
+        brand_name: brandNames.get(p.brand_id) ?? p.brand_id ?? "",
+        image_url: firstImage(p.images),
         size: p.size ?? null,
         quantity: qty,
         unit_price_cents: unitPrice,
@@ -554,16 +624,22 @@ export async function updateOrder(
     }
     await admin.from("order_items").insert(newItems);
 
-    // reservar stock nuevos
-    if (!current.stock_released) {
-      for (const it of input.items) {
-        const p = byId.get(it.productId);
-        const qty = Math.max(1, Math.floor(it.quantity || 1));
-        await admin.from("products").update({
-          stock: Math.max(0, (p.stock ?? 0) - qty),
-          sold_count: (p.sold_count ?? 0) + qty,
-        }).eq("id", it.productId);
-      }
+    // Reservar stock de los nuevos. Se relee el producto POR ÍTEM para ver el
+    // stock ya actualizado por la devolución de arriba: con una lectura única
+    // al inicio, dos ítems del mismo producto pisaban el valor entre sí y
+    // `sold_count` ni siquiera se traía en el select.
+    for (const it of input.items) {
+      const qty = Math.max(1, Math.floor(it.quantity || 1));
+      const { data: prod } = await admin
+        .from("products")
+        .select("stock, sold_count")
+        .eq("id", it.productId)
+        .single();
+      if (!prod) throw new Error(`Producto no encontrado: ${it.productId}`);
+      await admin.from("products").update({
+        stock: Math.max(0, (prod.stock ?? 0) - qty),
+        sold_count: (prod.sold_count ?? 0) + qty,
+      }).eq("id", it.productId);
     }
 
     patch.subtotal_cents = newSubtotal;

@@ -777,6 +777,74 @@ describe("getProfitability", () => {
     expect(p.ordersWithCost).toBe(0);
     expect(p.ordersWithoutCost).toBe(2);
   });
+
+  it("usa el costo ACTUAL del producto cuando el ítem no tiene snapshot", async () => {
+    // Caso real: pedidos anteriores a la migración 0014 tienen
+    // `order_items.cost_cents` en NULL; al cargar los costos en el catálogo
+    // el cuadro DEBE actualizarse con `products.cost_cents`.
+    h.state.db.orders = [
+      order({
+        id: "o20",
+        createdAt: "2026-11-12T12:00:00.000Z",
+        payment: "paid",
+        fulfillment: "delivered",
+        shipping: "entregado",
+        method: "transferencia",
+        subtotalCents: 100000,
+        items: [
+          item({
+            productId: "p1", // products.cost_cents = 60000
+            name: "Aventus",
+            brand: "Creed",
+            quantity: 1,
+            unitPriceCents: 100000,
+            costCents: null, // snapshot vacío
+          }),
+        ],
+      }),
+    ];
+
+    const p = await getProfitability(FROM, TO);
+
+    expect(p.hasCostData).toBe(true);
+    expect(p.ordersWithCost).toBe(1);
+    expect(p.ordersWithoutCost).toBe(0);
+    expect(p.unitsCostUnknown).toBe(0);
+    expect(p.revenue).toBe(1000); // $1000 (pesos, no centavos)
+    expect(p.cost).toBe(600); // costo del catálogo ($600), no 0
+    expect(p.grossProfit).toBe(400);
+    expect(p.margin).toBeCloseTo(40, 1);
+  });
+
+  it("sigue excluyendo el pedido si NI el ítem NI el producto tienen costo", async () => {
+    h.state.db.orders = [
+      order({
+        id: "o21",
+        createdAt: "2026-11-12T12:00:00.000Z",
+        payment: "paid",
+        fulfillment: "delivered",
+        shipping: "entregado",
+        method: "transferencia",
+        subtotalCents: 100000,
+        items: [
+          item({
+            productId: "p2", // products.cost_cents = null
+            name: "Sauvage",
+            brand: "Dior",
+            quantity: 1,
+            unitPriceCents: 100000,
+            costCents: null,
+          }),
+        ],
+      }),
+    ];
+
+    const p = await getProfitability(FROM, TO);
+    expect(p.hasCostData).toBe(false);
+    expect(p.ordersWithCost).toBe(0);
+    expect(p.revenue).toBe(0);
+    expect(p.unitsCostUnknown).toBe(1);
+  });
 });
 
 describe("getAlerts", () => {

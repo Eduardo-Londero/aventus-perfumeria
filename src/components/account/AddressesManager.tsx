@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { hasSupabasePublicConfig } from "@/lib/supabaseClient";
+import { useConfirm } from "@/hooks/useConfirm";
 import {
   Address,
   listAddresses,
@@ -29,6 +30,7 @@ const emptyForm = {
 export default function AddressesManager() {
   const { user } = useAuth();
   const { showToast } = useToast();
+  const { confirm, dialog } = useConfirm();
   const [addresses, setAddresses] = useState<Address[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
@@ -105,7 +107,7 @@ export default function AddressesManager() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm("¿Eliminar esta dirección?")) return;
+    if (!(await confirm("¿Eliminar esta dirección?"))) return;
     try {
       await deleteAddress(id);
       showToast("Dirección eliminada", "success");
@@ -222,6 +224,7 @@ export default function AddressesManager() {
           </div>
         </div>
       )}
+      {dialog}
     </div>
   );
 }

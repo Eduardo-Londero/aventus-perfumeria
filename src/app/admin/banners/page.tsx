@@ -20,6 +20,7 @@ import { useToast } from "@/context/ToastContext";
 import { dbBanners } from "@/lib/db";
 import { Banner } from "@/types/cms";
 import { useCatalogSync } from "@/hooks/useCatalogSync";
+import { useConfirm } from "@/hooks/useConfirm";
 import ImageField from "@/components/ui/ImageField";
 import {
   BANNER_STATUS_LABELS,
@@ -47,6 +48,7 @@ function blankBanner(order: number): Banner {
 
 export default function AdminBannersPage() {
   const { showToast } = useToast();
+  const { confirm, dialog } = useConfirm();
   const [banners, setBanners] = useState<Banner[]>([]);
   const [form, setForm] = useState<Banner | null>(null);
   const [isNew, setIsNew] = useState(false);
@@ -99,8 +101,8 @@ export default function AdminBannersPage() {
     commit([...sorted(), copy], "Banner duplicado");
   };
 
-  const handleDelete = (id: string) => {
-    if (!confirm("¿Seguro que querés eliminar este banner?")) return;
+  const handleDelete = async (id: string) => {
+    if (!(await confirm("¿Seguro que querés eliminar este banner?"))) return;
     commit(
       sorted().filter((b) => b.id !== id),
       "Banner eliminado correctamente"
@@ -487,6 +489,7 @@ export default function AdminBannersPage() {
           </div>
         </div>
       )}
+      {dialog}
     </div>
   );
 }

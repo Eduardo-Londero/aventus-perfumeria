@@ -39,6 +39,73 @@ export function normalizeCp(cp: string): string {
   return (cp || "").toUpperCase().replace(/\s+/g, "").trim();
 }
 
+/**
+ * Provincia → `region` ISO 3166-2:AR que exige Andreani en
+ * `origen.postal` / `destino.postal` (ej. `AR-B`). Acepta el código ya
+ * escrito (`AR-B`, `ar-b`) o el nombre de la provincia; si no se reconoce
+ * devuelve vacío para que Andreani lo infiera del código postal.
+ */
+const PROVINCE_REGIONS: Array<[string, string]> = [
+  ["ciudad autonoma de buenos aires", "AR-C"],
+  ["capital federal", "AR-C"],
+  ["caba", "AR-C"],
+  ["buenos aires", "AR-B"],
+  ["catamarca", "AR-K"],
+  ["chaco", "AR-H"],
+  ["chubut", "AR-U"],
+  ["cordoba", "AR-X"],
+  ["corrientes", "AR-W"],
+  ["entre rios", "AR-E"],
+  ["formosa", "AR-P"],
+  ["jujuy", "AR-Y"],
+  ["la pampa", "AR-L"],
+  ["la rioja", "AR-F"],
+  ["mendoza", "AR-M"],
+  ["misiones", "AR-N"],
+  ["neuquen", "AR-Q"],
+  ["rio negro", "AR-R"],
+  ["salta", "AR-A"],
+  ["san juan", "AR-J"],
+  ["san luis", "AR-D"],
+  ["santa cruz", "AR-Z"],
+  ["santa fe", "AR-S"],
+  ["santiago del estero", "AR-G"],
+  ["tierra del fuego", "AR-V"],
+  ["tucuman", "AR-T"],
+];
+
+export function toAndreaniRegion(province: string): string {
+  const raw = (province || "").trim();
+  if (!raw) return "";
+  const up = raw.toUpperCase();
+  if (/^AR-[A-Z]$/.test(up)) return up;
+  const normalized = up
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  for (const [name, code] of PROVINCE_REGIONS) {
+    if (normalized === name) return code;
+  }
+  return "";
+}
+
+/**
+ * Separa `calle` y `numero`, que Andreani exige como campos distintos y que
+ * en la base vienen juntos ("Av. Siempreviva 742"). Si no se puede separar,
+ * se devuelve la dirección entera en `calle` y `numero` vacío (el schema de
+ * Andreani los declara anulables).
+ */
+export function splitStreetNumber(address: string): { calle: string; numero: string } {
+  const raw = (address || "").replace(/\s+/g, " ").trim();
+  if (!raw) return { calle: "", numero: "" };
+  // Caso "5" (solo número).
+  if (/^\d+[a-zA-Z]?$/.test(raw)) return { calle: "", numero: raw };
+  // Toma el último token si es numérico: "Av. Santa Fe 1234".
+  const m = raw.match(/^(.*?)\s+(?:n[º°o]\s*)?(\d+[a-zA-Z]?)$/i);
+  if (m && m[1].trim()) return { calle: m[1].trim(), numero: m[2].trim() };
+  return { calle: raw, numero: "" };
+}
+
 async function andreaniLogin(): Promise<string> {
   const res = await fetch(`${andreaniBase()}/login`, {
     method: "GET",
@@ -101,7 +168,22 @@ async function andreaniFetch(path: string, init: RequestInit = {}): Promise<any>
   }
   const data = await parseBody(res);
   if (!res.ok) {
-    throw new Error(typeof data === "string" ? data : data?.message || `Andreani ${res.status}`);
+    // Andreani devuelve `{ detail, errors: [{ field, message }] }` en los 400:
+    // sin leer `errors` el admin solo ve "Andreani 400" y no sabe qué corregir.
+    const parts: string[] = [];
+    if (typeof data === "string") {
+      parts.push(data);
+    } else {
+      if (data?.message) parts.push(String(data.message));
+      if (data?.detail) parts.push(String(data.detail));
+      if (Array.isArray(data?.errors)) {
+        for (const e of data.errors) {
+          const msg = e?.field ? `${e.field}: ${e?.message ?? ""}` : String(e?.message ?? "");
+          if (msg.trim()) parts.push(msg);
+        }
+      }
+    }
+    throw new Error(parts.filter(Boolean).join(" · ") || `Andreani ${res.status}`);
   }
   return data;
 }
@@ -197,7 +279,14 @@ export const andreaniProvider: ShippingProvider = {
     if (!hasAndreaniConfig()) return { ok: false, message: "Andreani no configurado." };
     try {
       const data = await andreaniFetch("/v2/ordenes-de-envio", { method: "POST", body: JSON.stringify(input) });
+      // En la respuesta de `/v2/ordenes-de-envio` el número de envío viene
+      // dentro de `bultos[].numeroDeEnvio` (los campos raíz `numeroAndreani`
+      // etc. no existen en esta versión). Si no se lee de ahí, `tn` queda
+      // undefined y la ruta NO guarda el tracking: el envío se crea en
+      // Andreani pero el pedido queda sin seguimiento.
       const tn =
+        data?.bultos?.[0]?.numeroDeEnvio ||
+        data?.numeroDeEnvio ||
         data?.numeroAndreani ||
         data?.numeroEnvio ||
         data?.numeroDeEtiqueta ||

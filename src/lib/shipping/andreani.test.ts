@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { andreaniProvider, resetAndreaniTokenCacheForTests } from "@/lib/shipping/andreani";
+import {
+  andreaniProvider,
+  resetAndreaniTokenCacheForTests,
+  splitStreetNumber,
+  toAndreaniRegion,
+} from "@/lib/shipping/andreani";
 
 function makeResp(opts: { ok?: boolean; status?: number; body?: string; token?: string }) {
   const headers = new Headers();
@@ -136,5 +141,133 @@ describe("andreaniProvider.getQuotes", () => {
     );
     expect(r.ok).toBe(false);
     expect(r.message).toBe("Falta código postal.");
+  });
+});
+
+describe("toAndreaniRegion", () => {
+  it("acepta el código ISO ya escrito", () => {
+    expect(toAndreaniRegion("AR-B")).toBe("AR-B");
+    expect(toAndreaniRegion("ar-c")).toBe("AR-C");
+  });
+
+  it("traduce el nombre de la provincia (con y sin acentos)", () => {
+    expect(toAndreaniRegion("Buenos Aires")).toBe("AR-B");
+    expect(toAndreaniRegion("Córdoba")).toBe("AR-X");
+    expect(toAndreaniRegion("Tucumán")).toBe("AR-T");
+    expect(toAndreaniRegion("Ciudad Autónoma de Buenos Aires")).toBe("AR-C");
+    expect(toAndreaniRegion("CABA")).toBe("AR-C");
+  });
+
+  it("devuelve vacío si no se reconoce (Andreani lo infiere del CP)", () => {
+    expect(toAndreaniRegion("")).toBe("");
+    expect(toAndreaniRegion("Otra")).toBe("");
+  });
+});
+
+describe("splitStreetNumber", () => {
+  it("separa el número final", () => {
+    expect(splitStreetNumber("Av. Siempreviva 742")).toEqual({
+      calle: "Av. Siempreviva",
+      numero: "742",
+    });
+    expect(splitStreetNumber("Calle 5  1234")).toEqual({ calle: "Calle 5", numero: "1234" });
+  });
+
+  it("entiende la marca de número (nº / n°)", () => {
+    expect(splitStreetNumber("Av. Corrientes nº 1234")).toEqual({
+      calle: "Av. Corrientes",
+      numero: "1234",
+    });
+  });
+
+  it("sin número separable devuelve la dirección entera en calle", () => {
+    expect(splitStreetNumber("Ruta 8 km")).toEqual({ calle: "Ruta 8 km", numero: "" });
+    expect(splitStreetNumber("")).toEqual({ calle: "", numero: "" });
+  });
+
+  it("una dirección que es solo número va a `numero`", () => {
+    expect(splitStreetNumber("1234")).toEqual({ calle: "", numero: "1234" });
+  });
+});
+
+describe("andreaniProvider.createShipment", () => {
+  const env = { ...process.env };
+
+  beforeEach(() => {
+    process.env.ANDREANI_USERNAME = "user";
+    process.env.ANDREANI_PASSWORD = "pass";
+    process.env.ANDREANI_CLIENTE = "cliente";
+    process.env.ANDREANI_CONTRATO = "contrato";
+    process.env.ANDREANI_DEBUG = "false";
+    resetAndreaniTokenCacheForTests();
+    vi.stubGlobal("fetch", vi.fn());
+  });
+
+  afterEach(() => {
+    process.env = env;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("lee el número de envío de `bultos[0].numeroDeEnvio` (respuesta real v2)", async () => {
+    const fetchMock = vi.fn();
+    fetchMock
+      .mockResolvedValueOnce(loginResp())
+      .mockResolvedValueOnce(
+        makeResp({
+          body: JSON.stringify({
+            estado: "En proceso",
+            tipo: "B2C",
+            bultos: [{ numeroDeBulto: "1", numeroDeEnvio: "AA123456789AR" }],
+          }),
+        })
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const r = await andreaniProvider.createShipment!({ contrato: "C" });
+
+    expect(r.ok).toBe(true);
+    expect(r.trackingCode).toBe("AA123456789AR");
+  });
+
+  it("si la respuesta no trae número de envío queda en undefined (para avisar)", async () => {
+    const fetchMock = vi.fn();
+    fetchMock
+      .mockResolvedValueOnce(loginResp())
+      .mockResolvedValueOnce(makeResp({ body: JSON.stringify({ estado: "En proceso" }) }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const r = await andreaniProvider.createShipment!({ contrato: "C" });
+    expect(r.ok).toBe(true);
+    expect(r.trackingCode).toBeUndefined();
+  });
+
+  it("no está configurado sin credenciales", async () => {
+    delete process.env.ANDREANI_CONTRATO;
+    const r = await andreaniProvider.createShipment!({ contrato: "C" });
+    expect(r.ok).toBe(false);
+    expect(r.message).toBe("Andreani no configurado.");
+  });
+
+  it("propaga el detalle del 400 (campo: mensaje) en lugar de 'Andreani 400'", async () => {
+    const fetchMock = vi.fn();
+    fetchMock
+      .mockResolvedValueOnce(loginResp())
+      .mockResolvedValueOnce(
+        makeResp({
+          ok: false,
+          status: 400,
+          body: JSON.stringify({
+            detail: "Payload inválido",
+            errors: [{ field: "destino.postal.codigoPostal", message: "CP inválido" }],
+          }),
+        })
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const r = await andreaniProvider.createShipment!({ contrato: "C" });
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain("destino.postal.codigoPostal");
+    expect(r.message).toContain("CP inválido");
   });
 });

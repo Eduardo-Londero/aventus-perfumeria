@@ -6,9 +6,11 @@ import { useToast } from "@/context/ToastContext";
 import { dbBrands, dbProducts, Brand } from "@/lib/db";
 import { useCatalogSync } from "@/hooks/useCatalogSync";
 import ImageField from "@/components/ui/ImageField";
+import { useConfirm } from "@/hooks/useConfirm";
 
 export default function AdminMarcasPage() {
   const { showToast } = useToast();
+  const { confirm, dialog } = useConfirm();
   const [brands, setBrands] = useState<Brand[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingBrand, setEditingBrand] = useState<Brand | null>(null);
@@ -52,13 +54,13 @@ export default function AdminMarcasPage() {
     }
   };
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
     const productCount = dbBrands.getProductCount(id);
     if (productCount > 0) {
       showToast(`No se puede eliminar: tiene ${productCount} productos asociados`, "error");
       return;
     }
-    if (confirm("¿Seguro que querés eliminar esta marca?")) {
+    if (await confirm("¿Seguro que querés eliminar esta marca?")) {
       dbBrands.delete(id);
       setBrands(dbBrands.getAll());
       showToast("Marca eliminada correctamente");
@@ -168,6 +170,7 @@ export default function AdminMarcasPage() {
           </div>
         </div>
       )}
+      {dialog}
     </div>
   );
 }

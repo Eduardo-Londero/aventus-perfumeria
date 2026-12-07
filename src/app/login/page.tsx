@@ -204,6 +204,14 @@ function LoginForm() {
               </Link>
             </div>
 
+            <button
+              type="submit"
+              disabled={isLoading}
+              className="w-full btn-gold disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isLoading ? "Ingresando..." : "INGRESAR"}
+            </button>
+
             <div className="mt-6 pt-6 border-t border-charcoal-100 text-center">
               <p className="text-sm text-charcoal-600">
                 ¿Todavía no tenés una cuenta?{" "}
@@ -246,38 +254,6 @@ function LoginForm() {
             </div>
           )}
         </div>
-
-        {/* Aviso cuando el middleware redirigió desde /admin */}
-        {reason && (
-          <div className="mt-6 p-4 bg-amber-50 border border-amber-200 rounded-lg">
-            <p className="text-xs text-amber-800">
-              {reason === "session_expired"
-                ? "Tu sesión de administración expiró. Ingresá nuevamente."
-                : "Ingresá con tu usuario de administración para continuar al panel."}
-            </p>
-          </div>
-        )}
-
-        {/* Aviso tras recuperar la contraseña desde /recuperar-password */}
-        {params.get("reset") === "ok" && (
-          <div className="mt-6 p-4 bg-green-50 border border-green-200 rounded-lg">
-            <p className="text-xs text-green-800">
-              Contraseña actualizada. Ingresá con la nueva contraseña.
-            </p>
-          </div>
-        )}
-
-        {/* Aviso de configuración (solo en desarrollo local) */}
-        {process.env.NODE_ENV === "development" && (
-          <div className="mt-4 p-4 bg-cream-100 border border-charcoal-100 rounded-lg">
-            <p className="text-xs text-charcoal-600">
-              El acceso al panel <strong>/admin</strong> requiere definir{" "}
-              <code>ADMIN_EMAIL</code> y <code>ADMIN_PASSWORD</code> en{" "}
-              <code>.env.local</code>. Las credenciales se validan únicamente en
-              el servidor; no se incluyen en el código de la web.
-            </p>
-          </div>
-        )}
       </div>
     </div>
   );

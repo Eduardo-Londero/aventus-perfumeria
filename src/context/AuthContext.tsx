@@ -8,7 +8,7 @@ import {
   useCallback,
   ReactNode,
 } from "react";
-import type { User as AuthUser } from "@supabase/supabase-js";
+import type { Session, User as AuthUser } from "@supabase/supabase-js";
 import { User, UserRole } from "@/types/auth";
 import { getSupabase, hasSupabasePublicConfig } from "@/lib/supabaseClient";
 import { useToast } from "./ToastContext";
@@ -41,18 +41,17 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-/**
- * Sesión del PANEL (solo administradores). El login de clientes vive en
- * Supabase Auth (auth.users) — nunca en el navegador.
+/** Sesión del PANEL (solo administradores). El login de clientes vive en
+ *  Supabase Auth (auth.users) — nunca en el navegador.
  *
- * NOTA DE SEGURIDAD
- * ---------------------------------------------------------------
- * El acceso al panel es POST /api/auth/admin-login, que valida
- * ADMIN_EMAIL/ADMIN_PASSWORD SOLO en el servidor y emite una cookie
- * httpOnly firmada que src/middleware.ts verifica. Acá solo se guarda el
- * objeto de usuario SIN secretos, para que un refresh mantenga la sesión
- * visible (la cookie es la autoridad real).
- * ---------------------------------------------------------------
+ *  NOTA DE SEGURIDAD
+ *  ---------------------------------------------------------------
+ *  El acceso al panel es POST /api/auth/admin-login, que valida
+ *  ADMIN_EMAIL/ADMIN_PASSWORD SOLO en el servidor y emite una cookie
+ *  httpOnly firmada que src/middleware.ts verifica. Acá solo se guarda el
+ *  objeto de usuario SIN secretos, para que un refresh mantenga la sesión
+ *  visible (la cookie es la autoridad real).
+ *  ---------------------------------------------------------------
  */
 const ADMIN_SESSION_KEY = "aventus-auth";
 
@@ -61,6 +60,18 @@ function supabaseOrNull(): ReturnType<typeof getSupabase> | null {
   try {
     if (!hasSupabasePublicConfig()) return null;
     return getSupabase();
+  } catch {
+    return null;
+  }
+}
+
+/** Lee la sesión de admin guardada (si la hay) — solo para restaurar UI. */
+function readAdminSession(): User | null {
+  try {
+    const stored = localStorage.getItem(ADMIN_SESSION_KEY);
+    if (!stored) return null;
+    const parsed = JSON.parse(stored) as User;
+    return parsed && parsed.role === "admin" ? parsed : null;
   } catch {
     return null;
   }
@@ -88,18 +99,6 @@ async function attemptAdminLogin(
     return { status: "unavailable" };
   } catch {
     return { status: "error" };
-  }
-}
-
-/** Lee la sesión de admin guardada (si la hay) — solo para restaurar UI. */
-function readAdminSession(): User | null {
-  try {
-    const stored = localStorage.getItem(ADMIN_SESSION_KEY);
-    if (!stored) return null;
-    const parsed = JSON.parse(stored) as User;
-    return parsed && parsed.role === "admin" ? parsed : null;
-  } catch {
-    return null;
   }
 }
 
@@ -213,30 +212,52 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     if (!supabase) {
       // Sin claves Supabase solo puede existir la sesión del panel.
+      const adminUser = readAdminSession();
       if (!cancelled) {
-        setUser(readAdminSession());
+        setUser(adminUser);
         setIsLoading(false);
       }
       return;
     }
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    // Aplica una sesión de Supabase: carga el perfil y actualiza el estado.
+    // El loading se libera SÓLO cuando user (+perfil) está resuelto, para que
+    // la UI nunca muestre "no autenticado" mientras se completa el OAuth.
+    const applySession = (session: Session | null) => {
       if (cancelled) return;
       if (session?.user) {
         void loadProfile(session.user)
           .then((mapped) => {
-            if (!cancelled) setUser(mapped);
+            if (!cancelled) {
+              setUser(mapped);
+              setIsLoading(false);
+            }
           })
           .catch(() => {
-            if (!cancelled) setUser(mapAuthUser(session.user, null));
+            if (!cancelled) {
+              setUser(mapAuthUser(session.user, null));
+              setIsLoading(false);
+            }
           });
       } else {
         // Sin sesión de cliente: restaurar sesión de panel si existe.
         setUser(readAdminSession());
+        setIsLoading(false);
       }
-      setIsLoading(false);
+    };
+
+    // Suscripción a cambios de sesión (incluye el evento INITIAL_SESSION de
+    // supabase-js v2, que ya dispara la sesión persistida al montar).
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      applySession(session);
+    });
+
+    // Detección inmediata de una sesión persistida (por ejemplo, al volver del
+    // callback de Google OAuth), sin depender sólo del próximo evento.
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!cancelled && data.session) applySession(data.session);
     });
 
     return () => {
@@ -245,6 +266,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // -------------------------------------------------------------------------
+  // LOGIN: credenciales de cliente (email/password)
+  // -------------------------------------------------------------------------
   const login = useCallback(
     async (email: string, password: string): Promise<LoginResult> => {
       setIsLoading(true);
@@ -254,6 +278,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const adminAttempt = await attemptAdminLogin(email, password);
 
         if (adminAttempt.status === "ok" && adminAttempt.user) {
+          // Guardar sesión de admin en localStorage (solo para UI de refresh).
           localStorage.setItem(
             ADMIN_SESSION_KEY,
             JSON.stringify(adminAttempt.user)
@@ -293,6 +318,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return { ok: false, role: null };
         }
 
+        // Cargar perfil ANTES de limpiar loading para evitar parpadeo.
         const mapped = await loadProfile(data.user);
         setUser(mapped);
         showToast(`Bienvenido, ${mapped.name}`, "success");
@@ -307,6 +333,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [showToast]
   );
 
+  // -------------------------------------------------------------------------
+  // LOGIN WITH GOOGLE
+  // -------------------------------------------------------------------------
   const loginWithGoogle = useCallback(
     async (nextPath?: string): Promise<void> => {
       setIsLoading(true);
@@ -321,6 +350,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return;
         }
 
+        // Conservar nextPath interno; si no hay, destino posterior por defecto.
         const safeNext =
           nextPath &&
           nextPath.startsWith("/") &&
@@ -330,8 +360,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             ? nextPath
             : "/mi-cuenta";
 
-        // `next` se conserva en `redirectTo`; `/auth/callback` lo vuelve a
-        // validar y hace `router.replace(safeNext)` sin pasar por `/login`.
+        // Llamar a Supabase OAuth (Google). Esto redirige al navegador a
+        // Google/Supabase y, tras la autorización, vuelve a `/auth/callback`.
+        // La página se descarga y el estado queda en cargando hasta el callback.
         const redirectTo = `${window.location.origin}/auth/callback?next=${encodeURIComponent(
           safeNext
         )}`;
@@ -344,9 +375,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (error) {
           showToast(error.message || "No se pudo iniciar sesión con Google", "error");
           setIsLoading(false);
+          return;
         }
-        // Si no hay error, el navegador redirige a Google/Supabase y la
-        // página se descarga; el estado queda en "cargando" hasta entonces.
+
+        // Si no hay error, el navegador redirige a Google/Supabase inmediatamente.
+        // No seteamos setIsLoading aquí: el callback page manejará el estado
+        // después de exchangeCodeForSession y onAuthStateChange.
       } catch {
         showToast("No se pudo iniciar sesión con Google", "error");
         setIsLoading(false);
@@ -355,6 +389,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [showToast]
   );
 
+  // -------------------------------------------------------------------------
+  // REGISTER
+  // -------------------------------------------------------------------------
   const register = useCallback(
     async (data: {
       name: string;
@@ -380,7 +417,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           email: data.email,
           password: data.password,
           options: {
-            // El trigger `handle_new_user` (migración 0006) crea el profile.
             data: { name: data.name, lastName: data.lastName, phone: data.phone },
             emailRedirectTo:
               typeof window !== "undefined"
@@ -425,6 +461,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [showToast]
   );
 
+  // -------------------------------------------------------------------------
+  // LOGOUT
+  // -------------------------------------------------------------------------
   const logout = useCallback(() => {
     // Cerrar también la cookie httpOnly del panel (si la hubiera)
     if (user?.role === "admin") {
@@ -446,6 +485,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     showToast("Sesión cerrada", "info");
   }, [user, showToast]);
 
+  // -------------------------------------------------------------------------
+  // UPDATE PROFILE
+  // -------------------------------------------------------------------------
   const updateProfile = useCallback(
     (data: Partial<User>) => {
       if (!user) return;
@@ -500,6 +542,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [user, showToast]
   );
 
+  // -------------------------------------------------------------------------
+  // CHANGE PASSWORD
+  // -------------------------------------------------------------------------
   const changePassword = useCallback(
     async (currentPassword: string, newPassword: string): Promise<boolean> => {
       setIsLoading(true);
@@ -555,6 +600,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [showToast]
   );
 
+  // -------------------------------------------------------------------------
+  // REQUEST PASSWORD RESET
+  // -------------------------------------------------------------------------
   const requestPasswordReset = useCallback(
     async (email: string): Promise<boolean> => {
       setIsLoading(true);

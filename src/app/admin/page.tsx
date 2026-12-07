@@ -8,6 +8,7 @@ import { dbProducts } from "@/lib/db";
 import { useCatalogSync } from "@/hooks/useCatalogSync";
 import { formatPrice } from "@/config/site";
 import { useAuth } from "@/context/AuthContext";
+import type { PaymentMethod } from "@/types/domain";
 
 // ---------------------------------------------------------------------------
 // Zona horaria Argentina (UTC-3, sin DST desde 2009)
@@ -278,6 +279,9 @@ export default function AdminDashboard() {
   const [rankingYear, setRankingYear] = useState(() => Number(argDateKey().slice(0, 4)) || new Date().getFullYear());
   const [rankingMonth, setRankingMonth] = useState(() => Number(argDateKey().slice(5, 7)) || 1);
   const [paymentPeriod, setPaymentPeriod] = useState<"day" | "month" | "year">("month");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | null>(null);
+  const [paymentDateFrom, setPaymentDateFrom] = useState<Date | null>(null);
+  const [paymentDateTo, setPaymentDateTo] = useState<Date | null>(null);
   const [weekdayYear, setWeekdayYear] = useState(() => Number(argDateKey().slice(0, 4)) || new Date().getFullYear());
   const [weekdayMonth, setWeekdayMonth] = useState(() => Number(argDateKey().slice(5, 7)) || 1);
   const [profitabilityPeriod, setProfitabilityPeriod] = useState<"month" | "year">("month");
@@ -304,11 +308,18 @@ export default function AdminDashboard() {
     setLoading(true);
     try {
       const qs = (extra = "") => `/api/admin/dashboard?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}${extra}`;
+      // Agregar filtros de método de pago
+      const paymentExtra = [
+        `&paymentMethod=${paymentMethod ?? ""}`,
+        `&paymentGranularity=${paymentPeriod ?? "month"}`,
+        paymentDateFrom && `&paymentDateFrom=${argDateKey(paymentDateFrom)}`,
+        paymentDateTo && `&paymentDateTo=${argDateKey(paymentDateTo)}`,
+      ].filter(Boolean).join("");
       const [k, s, p, pay, wd, act, al, prof, cs] = await Promise.all([
         fetch(qs()).then((r) => r.json()),
         fetch(qs(`&granularity=${granularity}`) + "&section=series").then((r) => r.json()),
         fetch(`/api/admin/dashboard?section=products&from=${encodeURIComponent(rankingRange.from)}&to=${encodeURIComponent(rankingRange.to)}`).then((r) => r.json()),
-        fetch(`/api/admin/dashboard?section=payments&from=${encodeURIComponent(paymentRange.from)}&to=${encodeURIComponent(paymentRange.to)}`).then((r) => r.json()),
+        fetch(`/api/admin/dashboard?section=payments&from=${encodeURIComponent(paymentRange.from)}&to=${encodeURIComponent(paymentRange.to)}${paymentExtra}`).then((r) => r.json()),
         fetch(`/api/admin/dashboard?section=salesByDay&from=${encodeURIComponent(weekdayRange.from)}&to=${encodeURIComponent(weekdayRange.to)}`).then((r) => r.json()),
         fetch(`/api/admin/dashboard?section=activity`).then((r) => r.json()),
         fetch(`/api/admin/dashboard?section=alerts`).then((r) => r.json()),

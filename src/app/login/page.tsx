@@ -46,9 +46,13 @@ function LoginForm() {
     if (result.ok) {
       // Redirigir según el rol efectivamente otorgado por el servidor
       if (result.role === "admin") {
-        router.push(nextPath && nextPath.startsWith("/admin") ? nextPath : "/admin");
+        // Si venía desde el panel (reason = session_expired) o tenía next admin, ir a /admin
+        const targetAdmin = nextPath && nextPath.startsWith("/admin")
+          ? nextPath
+          : "/admin";
+        router.push(targetAdmin);
       } else {
-        // `?next=` solo acepta rutas INTERNAS del sitio (empieza con una
+        // Cliente: ?next= solo acepta rutas INTERNAS del sitio (empieza con una
         // sola barra, sin `//`): permite volver al checkout u otra página
         // sin abrir una redirección a otro dominio.
         const safeNext =
@@ -115,7 +119,7 @@ function LoginForm() {
               />
               <path
                 fill="#FBBC05"
-                d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
               />
               <path
                 fill="#EA4335"
@@ -200,23 +204,47 @@ function LoginForm() {
               </Link>
             </div>
 
-            <button
-              type="submit"
-              disabled={isLoading}
-              className="w-full btn-gold disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {isLoading ? "Ingresando..." : "INGRESAR"}
-            </button>
+            <div className="mt-6 pt-6 border-t border-charcoal-100 text-center">
+              <p className="text-sm text-charcoal-600">
+                ¿Todavía no tenés una cuenta?{" "}
+                <Link href="/registro" className="text-gold-600 hover:text-gold-700 font-medium">
+                  Crear cuenta
+                </Link>
+              </p>
+            </div>
           </form>
 
-          <div className="mt-6 pt-6 border-t border-charcoal-100 text-center">
-            <p className="text-sm text-charcoal-600">
-              ¿Todavía no tenés una cuenta?{" "}
-              <Link href="/registro" className="text-gold-600 hover:text-gold-700 font-medium">
-                Crear cuenta
-              </Link>
-            </p>
-          </div>
+          {/* Aviso cuando el middleware redirigió desde /admin */}
+          {reason && (
+            <div className="mt-6 p-4 bg-amber-50 border border-amber-200 rounded-lg">
+              <p className="text-xs text-amber-800">
+                {reason === "session_expired"
+                  ? "Tu sesión de administración expiró. Ingresá nuevamente."
+                  : "Ingresá con tu usuario de administración para continuar al panel."}
+              </p>
+            </div>
+          )}
+
+          {/* Aviso tras recuperar la contraseña desde /recuperar-password */}
+          {params.get("reset") === "ok" && (
+            <div className="mt-6 p-4 bg-green-50 border border-green-200 rounded-lg">
+              <p className="text-xs text-green-800">
+                Contraseña actualizada. Ingresá con la nueva contraseña.
+              </p>
+            </div>
+          )}
+
+          {/* Aviso de configuración (solo en desarrollo local) */}
+          {process.env.NODE_ENV === "development" && (
+            <div className="mt-4 p-4 bg-cream-100 border border-charcoal-100 rounded-lg">
+              <p className="text-xs text-charcoal-600">
+                El acceso al panel <strong>/admin</strong> requiere definir{" "}
+                <code>ADMIN_EMAIL</code> y <code>ADMIN_PASSWORD</code> en{" "}
+                <code>.env.local</code>. Las credenciales se validan únicamente en
+                el servidor; no se incluyen en el código de la web.
+              </p>
+            </div>
+          )}
         </div>
 
         {/* Aviso cuando el middleware redirigió desde /admin */}

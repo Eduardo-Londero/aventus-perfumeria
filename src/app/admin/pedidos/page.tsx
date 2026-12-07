@@ -105,6 +105,9 @@ export default function AdminPedidosPage() {
   const [custPostal, setCustPostal] = useState("");
   const [deliveryMethod, setDeliveryMethod] = useState<"retiro" | "envio">("retiro");
   const [paymentMethod, setPaymentMethod] = useState("efectivo");
+  const [paymentGranularity, setPaymentGranularity] = useState<"day" | "month" | "year">("day");
+  const [paymentDateFrom, setPaymentDateFrom] = useState("");
+  const [paymentDateTo, setPaymentDateTo] = useState("");
   const [discount, setDiscount] = useState(0);
   const [shippingCost, setShippingCost] = useState(2500);
   const [internalNotes, setInternalNotes] = useState("");
@@ -122,6 +125,10 @@ export default function AdminPedidosPage() {
       if (alertFilter) params.set("alert", alertFilter);
       if (dateFrom) params.set("dateFrom", dateFrom);
       if (dateTo) params.set("dateTo", dateTo);
+      if (paymentMethod) params.set("paymentMethod", paymentMethod);
+      if (paymentGranularity) params.set("paymentGranularity", paymentGranularity);
+      if (paymentDateFrom) params.set("paymentDateFrom", paymentDateFrom);
+      if (paymentDateTo) params.set("paymentDateTo", paymentDateTo);
       params.set("page", String(page));
       params.set("pageSize", String(pageSize));
       params.set("sort", "created_at");
@@ -154,7 +161,7 @@ export default function AdminPedidosPage() {
     } finally {
       setLoading(false);
     }
-  }, [search, paymentFilter, shippingFilter, noTrackingFilter, alertFilter, dateFrom, dateTo, page, showToast]);
+  }, [search, paymentFilter, shippingFilter, noTrackingFilter, alertFilter, dateFrom, dateTo, paymentMethod, paymentGranularity, paymentDateFrom, paymentDateTo, page, showToast]);
 
   useEffect(() => {
     load();

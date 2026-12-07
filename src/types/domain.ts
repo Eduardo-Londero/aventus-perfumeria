@@ -37,7 +37,7 @@ export type ShippingStatus =
   | "problema";
 
 export type DeliveryMethod = "retiro" | "envio";
-export type PaymentMethod = "transferencia" | "efectivo";
+export type PaymentMethod = "transferencia" | "efectivo" | "mercado_pago";
 
 export interface OrderActivityLog {
   id: string;

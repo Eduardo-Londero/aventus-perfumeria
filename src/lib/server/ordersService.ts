@@ -56,6 +56,7 @@ export interface ManualOrderInput {
 export interface OrderFilters {
   search?: string;
   paymentStatus?: string;
+  paymentMethod?: PaymentMethod;
   shippingStatus?: string;
   fulfillmentStatus?: string;
   noTracking?: boolean;
@@ -63,6 +64,11 @@ export interface OrderFilters {
   alert?: string;
   dateFrom?: string;
   dateTo?: string;
+  /** Filtrar por período (day/month/year) igual que el cuadro de ventas. */
+  paymentGranularity?: "day" | "month" | "year";
+  /** Rangos de fecha para el filtro de método de pago. */
+  paymentDateFrom?: string;
+  paymentDateTo?: string;
   sort?: "created_at" | "total_cents";
   order?: "asc" | "desc";
   page?: number;
@@ -705,7 +711,9 @@ export async function fetchOrders(filters: OrderFilters = {}): Promise<{ orders:
     .select("*, order_items(*), order_status_history(*)", { count: "exact" });
 
   if (filters.paymentStatus) query = query.eq("payment_status", filters.paymentStatus);
+  if (filters.paymentMethod) query = query.eq("payment_method", filters.paymentMethod);
   if (filters.shippingStatus) query = query.eq("shipping_status", filters.shippingStatus);
+  if (filters.fulfillmentStatus) query = query.eq("fulfillment_status", filters.fulfillmentStatus);
   if (filters.noTracking) {
     query = query.is("shipping_tracking_code", null).in("shipping_status", ["despachado", "en_transito"]);
   }
@@ -732,6 +740,9 @@ export async function fetchOrders(filters: OrderFilters = {}): Promise<{ orders:
   if (filters.fulfillmentStatus) query = query.eq("fulfillment_status", filters.fulfillmentStatus);
   if (filters.dateFrom) query = query.gte("created_at", filters.dateFrom);
   if (filters.dateTo) query = query.lte("created_at", filters.dateTo);
+  /** Rangos de fecha específicos para el filtro de método de pago. */
+  if (filters.paymentDateFrom) query = query.gte("created_at", filters.paymentDateFrom);
+  if (filters.paymentDateTo) query = query.lte("created_at", filters.paymentDateTo);
 
   if (filters.search) {
     const s = `%${filters.search}%`;

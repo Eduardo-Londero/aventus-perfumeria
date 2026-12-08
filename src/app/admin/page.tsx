@@ -6,9 +6,19 @@ import Link from "next/link";
 import { useToast } from "@/context/ToastContext";
 import { dbProducts } from "@/lib/db";
 import { useCatalogSync } from "@/hooks/useCatalogSync";
-import { formatPrice } from "@/config/site";
+import { formatPrice, siteConfig } from "@/config/site";
 import { useAuth } from "@/context/AuthContext";
 import type { PaymentMethod } from "@/types/domain";
+import {
+  buildDashboardCsv,
+  buildDashboardPrintHtml,
+  formatDateKeyEs,
+  type DashboardReport,
+  type ReportCell,
+  type ReportChart,
+  type ReportSummaryItem,
+  type ReportTable,
+} from "@/lib/dashboardReport";
 
 // ---------------------------------------------------------------------------
 // Zona horaria Argentina (UTC-3, sin DST desde 2009)
@@ -188,7 +198,27 @@ interface Kpis {
   comparison: { revenueChange: number; ordersChange: number; ticketChange: number };
 }
 
-interface SeriesPoint { key: string; revenue: number; orders: number; prevRevenue: number; prevOrders: number; }
+interface EvolutionPoint {
+  key: string;
+  label: string;
+  from: string;
+  to: string;
+  revenue: number;
+  orders: number;
+  prevRevenue: number;
+  prevOrders: number;
+}
+
+interface EvolutionResult {
+  mode: "day" | "week" | "month" | "year";
+  from: string;
+  to: string;
+  label: string;
+  points: EvolutionPoint[];
+  totals: { revenue: number; orders: number; prevRevenue: number; prevOrders: number };
+  comparisonLabel: string;
+  availableYears: number[];
+}
 
 interface MonthlyRow {
   month: string;
@@ -262,14 +292,19 @@ export default function AdminDashboard() {
   const [preset, setPreset] = useState<PeriodPreset>("30d");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
-  const [granularity, setGranularity] = useState<"day" | "week" | "month" | "year">("day");
   const [chartType, setChartType] = useState<"bar" | "line">("bar");
+  // Evolución de ventas: filtros propios e independientes del período global.
+  const [evolutionMode, setEvolutionMode] = useState<"day" | "week" | "month" | "year">("day");
+  const [evolutionYear, setEvolutionYear] = useState(() => Number(argDateKey().slice(0, 4)) || new Date().getFullYear());
+  const [evolutionMonth, setEvolutionMonth] = useState(() => Number(argDateKey().slice(5, 7)) || 1);
+  const [evolution, setEvolution] = useState<EvolutionResult | null>(null);
+  const [evolutionLoading, setEvolutionLoading] = useState(true);
+  const [availableYears, setAvailableYears] = useState<number[]>(() => [Number(argDateKey().slice(0, 4)) || new Date().getFullYear()]);
   const [year, setYear] = useState(() => Number(argDateKey().slice(0, 4)) || new Date().getFullYear());
   // Año+mes actual (ART). Se actualiza al cambiar de mes/año automáticamente.
   const [monthlyMonth, setMonthlyMonth] = useState(() => Number(argDateKey().slice(5, 7)) || 1);
 
   const [kpis, setKpis] = useState<Kpis | null>(null);
-  const [series, setSeries] = useState<SeriesPoint[]>([]);
   const [monthly, setMonthly] = useState<{ rows: MonthlyRow[]; bestMonth: string | null; totalRevenue: number; growthVsPrevYear: number | null } | null>(null);
   const [productsRank, setProductsRank] = useState<{ top: ProductRank[]; least: ProductRank[]; noSales: string[]; topRevenue: ProductRank[]; all: ProductRank[] } | null>(null);
   const [payments, setPayments] = useState<PaymentRow[]>([]);
@@ -315,9 +350,8 @@ export default function AdminDashboard() {
         paymentDateFrom && `&paymentDateFrom=${argDateKey(paymentDateFrom)}`,
         paymentDateTo && `&paymentDateTo=${argDateKey(paymentDateTo)}`,
       ].filter(Boolean).join("");
-      const [k, s, p, pay, wd, act, al, prof, cs] = await Promise.all([
+      const [k, p, pay, wd, act, al, prof, cs] = await Promise.all([
         fetch(qs()).then((r) => r.json()),
-        fetch(qs(`&granularity=${granularity}`) + "&section=series").then((r) => r.json()),
         fetch(`/api/admin/dashboard?section=products&from=${encodeURIComponent(rankingRange.from)}&to=${encodeURIComponent(rankingRange.to)}`).then((r) => r.json()),
         fetch(`/api/admin/dashboard?section=payments&from=${encodeURIComponent(paymentRange.from)}&to=${encodeURIComponent(paymentRange.to)}${paymentExtra}`).then((r) => r.json()),
         fetch(`/api/admin/dashboard?section=salesByDay&from=${encodeURIComponent(weekdayRange.from)}&to=${encodeURIComponent(weekdayRange.to)}`).then((r) => r.json()),
@@ -327,7 +361,6 @@ export default function AdminDashboard() {
         fetch(qs("&section=commercialSummary")).then((r) => r.json()),
       ]);
       if (k.ok) setKpis(k);
-      if (s.ok) setSeries(s.data);
       if (p.ok) setProductsRank(p);
       if (pay.ok) setPayments(pay.data);
       if (wd.ok) setSalesByDay(wd.data);
@@ -345,36 +378,301 @@ export default function AdminDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [range, granularity, year, rankingRange, paymentRange, weekdayRange, profitabilityRange, showToast]);
+  }, [
+    range,
+    year,
+    rankingRange,
+    paymentRange,
+    paymentMethod,
+    paymentPeriod,
+    paymentDateFrom,
+    paymentDateTo,
+    weekdayRange,
+    profitabilityRange,
+    showToast,
+  ]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  // auto granularity suggestion
-  useEffect(() => {
-    const days = (new Date(range.to).getTime() - new Date(range.from).getTime()) / 86400000;
-    if (days <= 31) setGranularity("day");
-    else if (days <= 90) setGranularity("week");
-    else if (days <= 365) setGranularity("month");
-    else setGranularity("year");
-  }, [range]);
+  // Evolución de ventas: se carga aparte del resto del dashboard para que
+  // cambiar la agrupación/mes/año no recargue todas las métricas.
+  const loadEvolution = useCallback(async () => {
+    setEvolutionLoading(true);
+    try {
+      const q = new URLSearchParams({ section: "evolution", mode: evolutionMode });
+      if (evolutionMode !== "year") q.set("year", String(evolutionYear));
+      if (evolutionMode === "day" || evolutionMode === "week") q.set("month", String(evolutionMonth));
+      const res = await fetch(`/api/admin/dashboard?${q.toString()}`);
+      const data = await res.json();
+      if (!data.ok) {
+        showToast("No se pudo cargar la evolución de ventas", "error");
+        return;
+      }
+      setEvolution(data as EvolutionResult);
+      const years: number[] = Array.isArray(data.availableYears) ? data.availableYears : [];
+      if (years.length > 0) {
+        setAvailableYears(years);
+        // Si el año elegido no tiene datos, saltar al más reciente disponible.
+        if (evolutionMode !== "year" && !years.includes(evolutionYear)) {
+          setEvolutionYear(years[years.length - 1]);
+        }
+      }
+    } catch {
+      showToast("No se pudo cargar la evolución de ventas", "error");
+    } finally {
+      setEvolutionLoading(false);
+    }
+  }, [evolutionMode, evolutionYear, evolutionMonth, showToast]);
 
-  const maxSeries = Math.max(1, ...series.map((s) => Math.max(s.revenue, s.prevRevenue)));
+  useEffect(() => {
+    loadEvolution();
+  }, [loadEvolution]);
+
+  const maxEvolution = Math.max(
+    1,
+    ...(evolution?.points ?? []).map((p) => Math.max(p.revenue, p.prevRevenue))
+  );
+  const evolutionLabelStep =
+    evolution && evolution.points.length > 0
+      ? Math.max(1, Math.ceil(evolution.points.length / 12))
+      : 1;
+
+  // Modelo de reporte a partir del estado actual del dashboard. Lo comparten
+  // la exportación CSV y el reporte imprimible (PDF).
+  const buildReport = useCallback((): DashboardReport | null => {
+    if (!kpis) return null;
+
+    const now = new Date();
+    const generatedAtLabel = `${now.toLocaleDateString("es-AR")} ${now.toLocaleTimeString("es-AR", {
+      hour: "2-digit",
+      minute: "2-digit",
+    })}`;
+
+    const T = (value: string | number | null): ReportCell => ({ value, type: "text" });
+    const M = (value: number): ReportCell => ({ value, type: "money" });
+    const I = (value: number): ReportCell => ({ value, type: "int" });
+    const P = (value: number): ReportCell => ({ value, type: "pct" });
+
+    const summary: ReportSummaryItem[] = [
+      {
+        label: "Facturación del período",
+        value: formatPrice(kpis.totalRevenue),
+        hint: `${fmtPct(kpis.comparison.revenueChange)} vs período anterior`,
+      },
+      {
+        label: "Cobrado",
+        value: formatPrice(kpis.collectedRevenue),
+        hint: `${kpis.paidOrders} pedidos pagados`,
+      },
+      {
+        label: "Pendiente de cobro",
+        value: formatPrice(kpis.pendingCollection),
+        hint: `${kpis.pendingPayment} pedidos`,
+      },
+      {
+        label: "Pedidos",
+        value: String(kpis.totalOrders),
+        hint: `${kpis.cancelledOrders} cancelados`,
+      },
+      {
+        label: "Ticket promedio",
+        value: formatPrice(kpis.averageTicket),
+        hint: `${fmtPct(kpis.comparison.ticketChange)} vs período anterior`,
+      },
+      { label: "Pendientes de despacho", value: String(kpis.pendingDispatch) },
+    ];
+    if (commercialSummary) {
+      summary.push({
+        label: "Unidades vendidas",
+        value: String(commercialSummary.unitsSold),
+        hint: `${fmtPct(commercialSummary.unitsChange)} vs período anterior`,
+      });
+      if (commercialSummary.bestDay) {
+        summary.push({
+          label: "Mejor día",
+          value: formatDateKeyEs(commercialSummary.bestDay),
+          hint: `${formatPrice(commercialSummary.bestDayRevenue)} · ${commercialSummary.bestDayOrders} pedidos`,
+        });
+      }
+    }
+
+    const tables: ReportTable[] = [];
+    let chart: ReportChart | undefined;
+
+    if (evolution && evolution.points.length > 0) {
+      const modeLabel: Record<EvolutionResult["mode"], string> = {
+        day: "Diaria",
+        week: "Semanal",
+        month: "Mensual",
+        year: "Anual",
+      };
+      chart = {
+        title: "Evolución de ventas",
+        note: `${modeLabel[evolution.mode]} · ${evolution.label}`,
+        points: evolution.points.map((p) => ({ label: p.label, value: p.revenue })),
+      };
+      tables.push({
+        title: "Evolución de ventas",
+        note: `Agrupación ${modeLabel[evolution.mode]} · ${evolution.label} · comparación ${evolution.comparisonLabel}`,
+        headers: [
+          "Período",
+          "Facturación (ARS)",
+          "Pedidos",
+          "Facturación período anterior (ARS)",
+          "Pedidos período anterior",
+        ],
+        rows: evolution.points.map((p) => [
+          T(p.label),
+          M(p.revenue),
+          I(p.orders),
+          M(p.prevRevenue),
+          I(p.prevOrders),
+        ]),
+      });
+    }
+
+    if (monthly) {
+      tables.push({
+        title: "Rendimiento mensual",
+        note: `Año ${year}`,
+        headers: [
+          "Mes",
+          "Pedidos",
+          "Pedidos válidos",
+          "Facturación (ARS)",
+          "Cobrado (ARS)",
+          "Pendiente de cobro (ARS)",
+          "Ticket promedio (ARS)",
+          "Variación interanual (%)",
+        ],
+        rows: monthly.rows.map((r) => [
+          T(`${MONTH_LABELS[Number(r.month.slice(5, 7)) - 1]} ${r.month.slice(0, 4)}`),
+          I(r.orders),
+          I(r.ordersValid),
+          M(r.revenue),
+          M(r.collected),
+          M(r.pendingCollection),
+          M(r.averageTicket),
+          r.change == null ? T("s/d") : P(r.change),
+        ]),
+      });
+    }
+
+    if (payments.length > 0) {
+      tables.push({
+        title: "Métodos de pago (cobrados)",
+        note: `Período: ${paymentRange.label}`,
+        headers: ["Método", "Operaciones", "Cobrado (ARS)", "Participación (%)"],
+        rows: payments.map((p) => [
+          T(p.method.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase())),
+          I(p.count),
+          M(p.collected),
+          P(p.share),
+        ]),
+      });
+    }
+
+    if (productsRank && productsRank.top.length > 0) {
+      tables.push({
+        title: "Productos más vendidos",
+        note: `Mes: ${MONTH_LABELS[rankingMonth - 1]} ${rankingYear}`,
+        headers: [
+          "#",
+          "Producto",
+          "Marca",
+          "Unidades",
+          "Pedidos",
+          "Facturación (ARS)",
+          "Participación (%)",
+        ],
+        rows: productsRank.top.map((p, i) => [
+          I(i + 1),
+          T(p.name),
+          T(p.brandName || "—"),
+          I(p.unitsSold),
+          I(p.orderCount),
+          M(p.revenue),
+          P(p.share),
+        ]),
+      });
+    }
+
+    if (profitability && profitability.hasCostData) {
+      tables.push({
+        title: "Rentabilidad (productos, sin envío)",
+        note: `${profitabilityRange.label} · ${profitability.coveragePct.toFixed(0)}% de pedidos válidos con costo completo`,
+        headers: ["Concepto", "Importe (ARS)"],
+        rows: [
+          [T("Ventas de productos"), M(profitability.revenue)],
+          [T("Costo de mercadería"), M(profitability.cost)],
+          [T("Ganancia bruta"), M(profitability.grossProfit)],
+          [T("Margen bruto (%)"), P(profitability.margin)],
+          [T("Envío cobrado (informativo)"), M(profitability.shippingRevenue)],
+        ],
+      });
+    }
+
+    return {
+      storeName: siteConfig.name,
+      title: "Reporte comercial — Dashboard",
+      periodLabel: range.label,
+      generatedAtLabel,
+      summary,
+      chart,
+      tables,
+    };
+  }, [
+    kpis,
+    commercialSummary,
+    evolution,
+    monthly,
+    year,
+    payments,
+    paymentRange.label,
+    productsRank,
+    rankingMonth,
+    rankingYear,
+    profitability,
+    profitabilityRange.label,
+    range.label,
+  ]);
 
   const exportCsv = () => {
-    const rows = [
-      ["Fecha", "Ingresos", "Pedidos", "Ingresos período anterior", "Pedidos período anterior"],
-      ...series.map((s) => [s.key, s.revenue, s.orders, s.prevRevenue, s.prevOrders]),
-    ];
-    const csv = rows.map((r) => r.join(";")).join("\n");
+    const report = buildReport();
+    if (!report) {
+      showToast("Todavía no hay datos para exportar", "error");
+      return;
+    }
+    const csv = buildDashboardCsv(report);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `dashboard-${range.label.replace(/\s/g, "_")}.csv`;
+    a.download = buildReportFileName(report, "csv");
+    document.body.appendChild(a);
     a.click();
+    a.remove();
     URL.revokeObjectURL(url);
+  };
+
+  const printReport = () => {
+    const report = buildReport();
+    if (!report) {
+      showToast("Todavía no hay datos para exportar", "error");
+      return;
+    }
+    const html = buildDashboardPrintHtml(report);
+    const blob = new Blob([html], { type: "text/html;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const win = window.open(url, "_blank");
+    if (!win) {
+      showToast("Habilitá las ventanas emergentes para imprimir el reporte", "error");
+      URL.revokeObjectURL(url);
+      return;
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
 
   return (
@@ -406,6 +704,9 @@ export default function AdminDashboard() {
           </button>
           <button onClick={exportCsv} className="px-3 py-2 text-sm border border-gray-300 rounded-lg hover:bg-gray-50">
             Exportar CSV
+          </button>
+          <button onClick={printReport} className="px-3 py-2 text-sm border border-gray-300 rounded-lg hover:bg-gray-50">
+            Imprimir / PDF
           </button>
         </div>
       </div>
@@ -443,33 +744,77 @@ export default function AdminDashboard() {
 
       {/* Evolución de ventas */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 mb-6">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-4">
-          <h3 className="text-lg font-semibold text-gray-900">Evolución de ventas</h3>
-          <div className="flex items-center gap-2">
-            <select className="px-2 py-1 border border-gray-300 rounded text-sm" value={granularity} onChange={(e) => setGranularity(e.target.value as any)}>
-              <option value="day">Diaria</option>
-              <option value="week">Semanal</option>
-              <option value="month">Mensual</option>
-              <option value="year">Anual</option>
-            </select>
-            <button onClick={() => setChartType("bar")} className={`px-2 py-1 text-xs rounded ${chartType === "bar" ? "bg-gold-600 text-white" : "border border-gray-300"}`}>Barras</button>
-            <button onClick={() => setChartType("line")} className={`px-2 py-1 text-xs rounded ${chartType === "line" ? "bg-gold-600 text-white" : "border border-gray-300"}`}>Línea</button>
+        <div className="flex flex-col gap-3 mb-4">
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+            <h3 className="text-lg font-semibold text-gray-900">Evolución de ventas</h3>
+            <div className="flex items-center gap-2">
+              <button onClick={() => setChartType("bar")} className={`px-2 py-1 text-xs rounded ${chartType === "bar" ? "bg-gold-600 text-white" : "border border-gray-300"}`}>Barras</button>
+              <button onClick={() => setChartType("line")} className={`px-2 py-1 text-xs rounded ${chartType === "line" ? "bg-gold-600 text-white" : "border border-gray-300"}`}>Línea</button>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <label className="flex items-center gap-1">
+              Vista
+              <select
+                className="px-2 py-1 border border-gray-300 rounded"
+                value={evolutionMode}
+                onChange={(e) => setEvolutionMode(e.target.value as "day" | "week" | "month" | "year")}
+                aria-label="Agrupación de la evolución"
+              >
+                <option value="day">Diaria</option>
+                <option value="week">Semanal</option>
+                <option value="month">Mensual</option>
+                <option value="year">Anual</option>
+              </select>
+            </label>
+            {(evolutionMode === "day" || evolutionMode === "week") && (
+              <label className="flex items-center gap-1">
+                Mes
+                <select
+                  className="px-2 py-1 border border-gray-300 rounded"
+                  value={evolutionMonth}
+                  onChange={(e) => setEvolutionMonth(Number(e.target.value))}
+                  aria-label="Mes de la evolución"
+                >
+                  {MONTH_OPTIONS.map((m) => (<option key={m.value} value={m.value}>{m.label}</option>))}
+                </select>
+              </label>
+            )}
+            {evolutionMode !== "year" && (
+              <label className="flex items-center gap-1">
+                Año
+                <select
+                  className="px-2 py-1 border border-gray-300 rounded"
+                  value={evolutionYear}
+                  onChange={(e) => setEvolutionYear(Number(e.target.value))}
+                  aria-label="Año de la evolución"
+                >
+                  {(availableYears.length ? availableYears : [evolutionYear]).map((y) => (<option key={y} value={y}>{y}</option>))}
+                </select>
+              </label>
+            )}
+            {evolution && <span className="text-gray-400">· {evolution.label}</span>}
           </div>
         </div>
-        {series.length === 0 ||
-        series.every((s) => s.revenue === 0 && s.prevRevenue === 0) ? (
-          <p className="text-sm text-gray-500 text-center py-8">Sin datos en el período.</p>
+        {evolutionLoading && !evolution ? (
+          <p className="text-sm text-gray-500 text-center py-8">Cargando evolución...</p>
+        ) : !evolution ||
+          evolution.points.length === 0 ||
+          evolution.points.every((p) => p.revenue === 0 && p.prevRevenue === 0) ? (
+          <p className="text-sm text-gray-500 text-center py-8">Sin datos en el período seleccionado.</p>
         ) : chartType === "bar" ? (
           <div className="overflow-x-auto">
             <div className="flex items-end gap-1 h-48 min-w-[300px]">
-              {series.map((s, i) => (
-                <div key={i} className="flex-1 flex flex-col items-center justify-end h-full min-w-[8px]">
+              {evolution.points.map((p, i) => (
+                <div key={p.key} className="flex-1 flex flex-col items-center justify-end h-full min-w-[8px]">
                   <div
-                    className={`w-full rounded-t ${s.revenue > 0 ? "bg-gold-500" : "bg-gray-100"}`}
-                    style={{ height: `${Math.max(2, (s.revenue / maxSeries) * 100)}%` }}
-                    title={`${s.key}: ${formatPrice(s.revenue)} · ${s.orders} pedido(s)`}
+                    className={`w-full rounded-t ${p.revenue > 0 ? "bg-gold-500" : "bg-gray-100"}`}
+                    style={{ height: `${Math.max(2, (p.revenue / maxEvolution) * 100)}%` }}
+                    title={`${p.label}: ${formatPrice(p.revenue)} · ${p.orders} pedido(s)`}
                   />
-                  <span className="text-[9px] text-gray-400 mt-1 truncate w-full text-center">{bucketLabel(s.key)}</span>
+                  <span className="text-[9px] text-gray-400 mt-1 truncate w-full text-center">
+                    {i % evolutionLabelStep === 0 ? p.label : ""}
+                  </span>
                 </div>
               ))}
             </div>
@@ -489,10 +834,10 @@ export default function AdminDashboard() {
                 stroke="#d1d5db"
                 strokeWidth="0.8"
                 strokeDasharray="2,2"
-                points={series
-                  .map((s, i) => {
-                    const x = series.length > 1 ? (i / (series.length - 1)) * 100 : 50;
-                    const y = 40 - (s.prevRevenue / maxSeries) * 40;
+                points={evolution.points
+                  .map((p, i) => {
+                    const x = evolution.points.length > 1 ? (i / (evolution.points.length - 1)) * 100 : 50;
+                    const y = 40 - (p.prevRevenue / maxEvolution) * 40;
                     return `${x},${Math.max(0, Math.min(40, y))}`;
                   })
                   .join(" ")}
@@ -504,43 +849,58 @@ export default function AdminDashboard() {
                 strokeWidth="1.5"
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                points={series
-                  .map((s, i) => {
-                    const x = series.length > 1 ? (i / (series.length - 1)) * 100 : 50;
-                    const y = 40 - (s.revenue / maxSeries) * 40;
+                points={evolution.points
+                  .map((p, i) => {
+                    const x = evolution.points.length > 1 ? (i / (evolution.points.length - 1)) * 100 : 50;
+                    const y = 40 - (p.revenue / maxEvolution) * 40;
                     return `${x},${Math.max(0, Math.min(40, y))}`;
                   })
                   .join(" ")}
               />
-              {series.map((s, i) => {
-                const x = series.length > 1 ? (i / (series.length - 1)) * 100 : 50;
-                const y = 40 - (s.revenue / maxSeries) * 40;
+              {evolution.points.map((p, i) => {
+                const x = evolution.points.length > 1 ? (i / (evolution.points.length - 1)) * 100 : 50;
+                const y = 40 - (p.revenue / maxEvolution) * 40;
                 return (
-                  <circle
-                    key={i}
-                    cx={x}
-                    cy={Math.max(0, Math.min(40, y))}
-                    r="1"
-                    fill="#b8956a"
-                  >
-                    <title>{`${s.key}: ${formatPrice(s.revenue)} · ${s.orders} pedido(s)`}</title>
+                  <circle key={p.key} cx={x} cy={Math.max(0, Math.min(40, y))} r="1" fill="#b8956a">
+                    <title>{`${p.label}: ${formatPrice(p.revenue)} · ${p.orders} pedido(s)`}</title>
                   </circle>
                 );
               })}
             </svg>
             <div className="flex justify-between text-[9px] text-gray-400 mt-1">
-              {series.length > 0 && (
+              {evolution.points.length > 0 && (
                 <>
-                  <span>{bucketLabel(series[0].key)}</span>
-                  {series.length > 2 && <span>{bucketLabel(series[Math.floor(series.length / 2)].key)}</span>}
-                  <span>{bucketLabel(series[series.length - 1].key)}</span>
+                  <span>{evolution.points[0].label}</span>
+                  {evolution.points.length > 2 && <span>{evolution.points[Math.floor(evolution.points.length / 2)].label}</span>}
+                  <span>{evolution.points[evolution.points.length - 1].label}</span>
                 </>
               )}
             </div>
           </div>
         )}
-        <p className="text-xs text-gray-400 mt-3">
-          Comparado con el período anterior equivalente.
+        <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-gray-500 mt-3">
+          {evolution && (
+            <>
+              <span>Total del período: <strong className="text-gray-900">{formatPrice(evolution.totals.revenue)}</strong></span>
+              <span>Pedidos: <strong className="text-gray-900">{evolution.totals.orders}</strong></span>
+              <span>{evolution.comparisonLabel}: <strong className="text-gray-900">{formatPrice(evolution.totals.prevRevenue)}</strong></span>
+              <span>
+                Variación:{" "}
+                <strong className={evolution.totals.prevRevenue > 0 ? (evolution.totals.revenue >= evolution.totals.prevRevenue ? "text-green-600" : "text-red-600") : "text-gray-500"}>
+                  {evolution.totals.prevRevenue > 0
+                    ? `${(((evolution.totals.revenue - evolution.totals.prevRevenue) / evolution.totals.prevRevenue) * 100).toFixed(1)}%`
+                    : "s/d"}
+                </strong>
+              </span>
+            </>
+          )}
+        </div>
+        <p className="text-xs text-gray-400 mt-2">
+          {evolutionMode === "day" && "Días del mes seleccionado (1 al último), incluidos los días sin ventas. "}
+          {evolutionMode === "week" && "Semanas del mes (1-7, 8-14, 15-21, 22-28 y última parcial), sin solapamientos. "}
+          {evolutionMode === "month" && "Los 12 meses del año seleccionado, incluidos los meses sin ventas. "}
+          {evolutionMode === "year" && "Todos los años con datos; se adapta automáticamente cuando hay ventas de nuevos años. "}
+          Línea gris punteada = período anterior ({evolution?.comparisonLabel ?? "comparación"}). Importes en pesos.
         </p>
       </div>
 
@@ -855,6 +1215,21 @@ export default function AdminDashboard() {
       </div>
     </div>
   );
+}
+
+function slugifyFileName(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .toLowerCase();
+}
+
+function buildReportFileName(report: DashboardReport, ext: string): string {
+  const date = new Date().toISOString().slice(0, 10);
+  const parts = [report.title, report.periodLabel, date].map(slugifyFileName).filter(Boolean);
+  return `${parts.join("-")}.${ext}`;
 }
 
 function fmtPct(v: number | null): string {

@@ -912,3 +912,412 @@ export async function getProfitability(
     unitsCostUnknown,
   };
 }
+
+// ===========================================================================
+// Evolución de ventas (filtros por día / semana / mes / año)
+// ===========================================================================
+// Serie independiente del período global del dashboard. Cada modo enumera TODOS
+// los buckets del período elegido (incluidos los que no tuvieron ventas, en 0)
+// y compara contra el período anterior equivalente en ART (UTC-3).
+
+export type EvolutionMode = "day" | "week" | "month" | "year";
+
+export interface EvolutionPoint {
+  /** Clave estable del bucket: YYYY-MM-DD (día), YYYY-MM-Wn (semana), YYYY-MM (mes), YYYY (año). */
+  key: string;
+  /** Etiqueta legible para el eje. */
+  label: string;
+  /** Inicio del bucket (ISO, hora argentina). */
+  from: string;
+  /** Fin del bucket (ISO, hora argentina). */
+  to: string;
+  /** Facturación válida del bucket (pesos). */
+  revenue: number;
+  /** Pedidos válidos del bucket. */
+  orders: number;
+  /** Facturación del bucket equivalente del período anterior. */
+  prevRevenue: number;
+  /** Pedidos del bucket equivalente del período anterior. */
+  prevOrders: number;
+}
+
+export interface EvolutionTotals {
+  revenue: number;
+  orders: number;
+  prevRevenue: number;
+  prevOrders: number;
+}
+
+export interface EvolutionResult {
+  mode: EvolutionMode;
+  /** Rango total consultado (ISO ART). */
+  from: string;
+  to: string;
+  /** Período mostrado, p. ej. "Noviembre 2026", "Año 2026" o "2025 – 2026". */
+  label: string;
+  points: EvolutionPoint[];
+  totals: EvolutionTotals;
+  /** Texto de comparación, p. ej. "vs. mes anterior". */
+  comparisonLabel: string;
+  /** Años con datos disponibles (para los selectores de año). */
+  availableYears: number[];
+}
+
+export interface EvolutionParams {
+  mode: EvolutionMode;
+  year?: number;
+  month?: number;
+}
+
+const MONTH_NAMES_ES = [
+  "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+  "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
+];
+const MONTH_ABBR_ES = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** 00:00 ART del día `key` (YYYY-MM-DD) en ISO UTC. */
+function artStartOfDay(key: string): string {
+  return `${key}T03:00:00.000Z`;
+}
+
+/** 23:59:59.999 ART del día `key` en ISO UTC. */
+function artEndOfDay(key: string): string {
+  return `${addDayKey(key, 1)}T02:59:59.999Z`;
+}
+
+/** Cantidad real de días del mes (respeta años bisiestos). */
+function daysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/** Primera/última clave de día de un mes. */
+function monthBounds(year: number, month: number): { first: string; last: string; days: number } {
+  const mm = pad2(month);
+  const days = daysInMonth(year, month);
+  return { first: `${year}-${mm}-01`, last: `${year}-${mm}-${pad2(days)}`, days };
+}
+
+function prevMonth(year: number, month: number): { year: number; month: number } {
+  return month === 1 ? { year: year - 1, month: 12 } : { year, month: month - 1 };
+}
+
+/** Pedidos con sólo las columnas necesarias para las series (consulta liviana). */
+async function fetchOrdersLightInRange(from: string, to: string): Promise<any[]> {
+  if (!from || !to) return [];
+  const admin = getSupabaseAdmin();
+  const { data, error } = await admin
+    .from("orders")
+    .select("created_at, payment_status, fulfillment_status, total_cents")
+    .gte("created_at", from)
+    .lte("created_at", to);
+  if (error) throw new Error(error.message);
+  return data ?? [];
+}
+
+/** Agrupa ventas válidas por una clave derivada de la fecha ART. */
+function aggregateLight(
+  orders: any[],
+  keyOf: (dayKey: string) => string
+): Map<string, { revenue: number; orders: number }> {
+  const map = new Map<string, { revenue: number; orders: number }>();
+  for (const o of orders) {
+    if (!isValidSale(o)) continue;
+    const k = keyOf(artDayKey(o.created_at));
+    const e = map.get(k) ?? { revenue: 0, orders: 0 };
+    e.revenue += o.total_cents ?? 0;
+    e.orders += 1;
+    map.set(k, e);
+  }
+  return map;
+}
+
+/** Años con datos en la base (para selectores y modo anual). */
+async function getOrderYearBounds(): Promise<{ min: number; max: number } | null> {
+  const admin = getSupabaseAdmin();
+  const ascRes: any = await admin
+    .from("orders")
+    .select("created_at")
+    .order("created_at", { ascending: true })
+    .limit(1);
+  const descRes: any = await admin
+    .from("orders")
+    .select("created_at")
+    .order("created_at", { ascending: false })
+    .limit(1);
+  const first = ascRes?.data?.[0]?.created_at;
+  const last = descRes?.data?.[0]?.created_at;
+  if (!first || !last) return null;
+  const min = Number(artDayKey(first).slice(0, 4));
+  const max = Number(artDayKey(last).slice(0, 4));
+  if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) return null;
+  return { min, max };
+}
+
+function pesos(cents: number): number {
+  return centsToPesos(cents);
+}
+
+function finalizeEvolution(
+  mode: EvolutionMode,
+  from: string,
+  to: string,
+  label: string,
+  points: EvolutionPoint[],
+  comparisonLabel: string,
+  availableYears: number[]
+): EvolutionResult {
+  const totals = points.reduce<EvolutionTotals>(
+    (acc, p) => ({
+      revenue: acc.revenue + p.revenue,
+      orders: acc.orders + p.orders,
+      prevRevenue: acc.prevRevenue + p.prevRevenue,
+      prevOrders: acc.prevOrders + p.prevOrders,
+    }),
+    { revenue: 0, orders: 0, prevRevenue: 0, prevOrders: 0 }
+  );
+  return { mode, from, to, label, points, totals, comparisonLabel, availableYears };
+}
+
+async function evolutionByDay(
+  year: number,
+  month: number,
+  availableYears: number[]
+): Promise<EvolutionResult> {
+  const { first, last, days } = monthBounds(year, month);
+  const prev = prevMonth(year, month);
+  const prevBounds = monthBounds(prev.year, prev.month);
+  const from = artStartOfDay(first);
+  const to = artEndOfDay(last);
+
+  const [cur, prevRows] = await Promise.all([
+    fetchOrdersLightInRange(from, to),
+    fetchOrdersLightInRange(artStartOfDay(prevBounds.first), artEndOfDay(prevBounds.last)),
+  ]);
+  const curMap = aggregateLight(cur, (d) => d);
+  const prevMap = aggregateLight(prevRows, (d) => d);
+
+  const points: EvolutionPoint[] = [];
+  for (let d = 1; d <= days; d++) {
+    const key = `${year}-${pad2(month)}-${pad2(d)}`;
+    const c = curMap.get(key) ?? { revenue: 0, orders: 0 };
+    const prevDay = d <= prevBounds.days ? `${prev.year}-${pad2(prev.month)}-${pad2(d)}` : "";
+    const p = prevDay
+      ? prevMap.get(prevDay) ?? { revenue: 0, orders: 0 }
+      : { revenue: 0, orders: 0 };
+    points.push({
+      key,
+      label: `${pad2(d)}/${pad2(month)}`,
+      from: artStartOfDay(key),
+      to: artEndOfDay(key),
+      revenue: pesos(c.revenue),
+      orders: c.orders,
+      prevRevenue: pesos(p.revenue),
+      prevOrders: p.orders,
+    });
+  }
+  return finalizeEvolution(
+    "day",
+    from,
+    to,
+    `${MONTH_NAMES_ES[month - 1]} ${year}`,
+    points,
+    "vs. mes anterior",
+    availableYears
+  );
+}
+
+async function evolutionByWeek(
+  year: number,
+  month: number,
+  availableYears: number[]
+): Promise<EvolutionResult> {
+  const { first, last, days } = monthBounds(year, month);
+  const prev = prevMonth(year, month);
+  const prevBounds = monthBounds(prev.year, prev.month);
+  const from = artStartOfDay(first);
+  const to = artEndOfDay(last);
+
+  const [cur, prevRows] = await Promise.all([
+    fetchOrdersLightInRange(from, to),
+    fetchOrdersLightInRange(artStartOfDay(prevBounds.first), artEndOfDay(prevBounds.last)),
+  ]);
+  const curMap = aggregateLight(cur, (d) => d);
+  const prevMap = aggregateLight(prevRows, (d) => d);
+
+  // Semanas del mes como bloques de 7 días: 1-7, 8-14, 15-21, 22-28 y 29-fin.
+  // Sin solapamientos, cubren todos los días y la última puede ser parcial.
+  const points: EvolutionPoint[] = [];
+  for (let w = 0; w < 5; w++) {
+    const startDay = w * 7 + 1;
+    if (startDay > days) break;
+    const endDay = Math.min((w + 1) * 7, days);
+
+    let revenue = 0;
+    let orders = 0;
+    for (let d = startDay; d <= endDay; d++) {
+      const e = curMap.get(`${year}-${pad2(month)}-${pad2(d)}`);
+      if (e) {
+        revenue += e.revenue;
+        orders += e.orders;
+      }
+    }
+
+    // Semana equivalente del mes anterior (mismo bloque). Si no existe, 0.
+    let prevRevenue = 0;
+    let prevOrders = 0;
+    if (startDay <= prevBounds.days) {
+      const prevEnd = Math.min((w + 1) * 7, prevBounds.days);
+      for (let d = startDay; d <= prevEnd; d++) {
+        const e = prevMap.get(`${prev.year}-${pad2(prev.month)}-${pad2(d)}`);
+        if (e) {
+          prevRevenue += e.revenue;
+          prevOrders += e.orders;
+        }
+      }
+    }
+
+    points.push({
+      key: `${year}-${pad2(month)}-W${w + 1}`,
+      label: `Sem ${w + 1} (${startDay}-${endDay})`,
+      from: artStartOfDay(`${year}-${pad2(month)}-${pad2(startDay)}`),
+      to: artEndOfDay(`${year}-${pad2(month)}-${pad2(endDay)}`),
+      revenue: pesos(revenue),
+      orders,
+      prevRevenue: pesos(prevRevenue),
+      prevOrders,
+    });
+  }
+  return finalizeEvolution(
+    "week",
+    from,
+    to,
+    `${MONTH_NAMES_ES[month - 1]} ${year}`,
+    points,
+    "vs. mes anterior",
+    availableYears
+  );
+}
+
+async function evolutionByMonth(year: number, availableYears: number[]): Promise<EvolutionResult> {
+  const from = `${year}-01-01T03:00:00.000Z`;
+  const to = `${year + 1}-01-01T02:59:59.999Z`;
+  const prevFrom = `${year - 1}-01-01T03:00:00.000Z`;
+  const prevTo = `${year}-01-01T02:59:59.999Z`;
+
+  const [cur, prevRows] = await Promise.all([
+    fetchOrdersLightInRange(from, to),
+    fetchOrdersLightInRange(prevFrom, prevTo),
+  ]);
+  const curMap = aggregateLight(cur, (d) => d.slice(0, 7));
+  const prevMap = aggregateLight(prevRows, (d) => d.slice(0, 7));
+
+  const points: EvolutionPoint[] = [];
+  for (let m = 1; m <= 12; m++) {
+    const key = `${year}-${pad2(m)}`;
+    const { first, last } = monthBounds(year, m);
+    const c = curMap.get(key) ?? { revenue: 0, orders: 0 };
+    const p = prevMap.get(`${year - 1}-${pad2(m)}`) ?? { revenue: 0, orders: 0 };
+    points.push({
+      key,
+      label: MONTH_ABBR_ES[m - 1],
+      from: artStartOfDay(first),
+      to: artEndOfDay(last),
+      revenue: pesos(c.revenue),
+      orders: c.orders,
+      prevRevenue: pesos(p.revenue),
+      prevOrders: p.orders,
+    });
+  }
+  return finalizeEvolution("month", from, to, `Año ${year}`, points, "vs. año anterior", availableYears);
+}
+
+async function evolutionByYear(
+  bounds: { min: number; max: number } | null,
+  availableYears: number[]
+): Promise<EvolutionResult> {
+  if (!bounds) {
+    return finalizeEvolution("year", "", "", "Sin datos", [], "vs. año anterior", availableYears);
+  }
+  const { min, max } = bounds;
+  // Se incluye el año anterior al mínimo para poder comparar el primer año.
+  const from = `${min - 1}-01-01T03:00:00.000Z`;
+  const to = `${max + 1}-01-01T02:59:59.999Z`;
+  const rows = await fetchOrdersLightInRange(from, to);
+  const map = aggregateLight(rows, (d) => d.slice(0, 4));
+
+  const points: EvolutionPoint[] = [];
+  for (let y = min; y <= max; y++) {
+    const c = map.get(String(y)) ?? { revenue: 0, orders: 0 };
+    const p = map.get(String(y - 1)) ?? { revenue: 0, orders: 0 };
+    points.push({
+      key: String(y),
+      label: String(y),
+      from: artStartOfDay(`${y}-01-01`),
+      to: artEndOfDay(`${y}-12-31`),
+      revenue: pesos(c.revenue),
+      orders: c.orders,
+      prevRevenue: pesos(p.revenue),
+      prevOrders: p.orders,
+    });
+  }
+  const label = min === max ? `Año ${min}` : `${min} – ${max}`;
+  return finalizeEvolution("year", from, to, label, points, "vs. año anterior", availableYears);
+}
+
+/**
+ * Serie de evolución de ventas según el modo elegido.
+ *
+ * - `day`:   todos los días del mes (1..último), con ceros, vs. mes anterior.
+ * - `week`:  semanas del mes (1-7, 8-14, …, última parcial), vs. mes anterior.
+ * - `month`: los 12 meses del año, con ceros, vs. año anterior.
+ * - `year`:  todos los años con datos (mín..máx), sin inventar años, vs. año anterior.
+ *
+ * Todos los totales usan `total_cents` de pedidos VÁLIDOS (mismas reglas que el
+ * resto del dashboard) y se agrupan en hora argentina.
+ */
+export async function getEvolution(params: EvolutionParams): Promise<EvolutionResult> {
+  const nowKey = artDayKey(new Date().toISOString());
+  const fallbackYear = Number(nowKey.slice(0, 4));
+  const fallbackMonth = Number(nowKey.slice(5, 7));
+  const year =
+    Number.isFinite(params.year) && (params.year as number) > 0
+      ? (params.year as number)
+      : fallbackYear;
+  const month =
+    Number.isFinite(params.month) && (params.month as number) >= 1 && (params.month as number) <= 12
+      ? (params.month as number)
+      : fallbackMonth;
+
+  const bounds = await getOrderYearBounds();
+  const availableYears = bounds
+    ? Array.from({ length: bounds.max - bounds.min + 1 }, (_, i) => bounds.min + i)
+    : [];
+
+  let result: EvolutionResult;
+  switch (params.mode) {
+    case "week":
+      result = await evolutionByWeek(year, month, availableYears);
+      break;
+    case "month":
+      result = await evolutionByMonth(year, availableYears);
+      break;
+    case "year":
+      result = await evolutionByYear(bounds, availableYears);
+      break;
+    case "day":
+    default:
+      result = await evolutionByDay(year, month, availableYears);
+      break;
+  }
+
+  // Sin datos: igual ofrecemos el año consultado para que el selector no quede
+  // vacío. El gráfico mostrará ceros, nunca datos ficticios.
+  if (result.availableYears.length === 0) {
+    result.availableYears = [year];
+  }
+  return result;
+}

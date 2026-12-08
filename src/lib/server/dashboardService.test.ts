@@ -177,6 +177,7 @@ import {
   getProfitability,
   getSalesSeries,
   getWeekday,
+  getEvolution,
 } from "@/lib/server/dashboardService";
 
 const FROM = "2026-11-01T03:00:00.000Z"; // 01/11/2026 00:00 ART
@@ -858,5 +859,108 @@ describe("getAlerts", () => {
     expect(a.noTracking.map((o: any) => o.id)).toEqual(["o6"]);
     expect(a.lowStock.map((p: any) => p.id)).toEqual(["p2"]);
     expect(a.outOfStock.map((p: any) => p.id)).toEqual(["p3"]);
+  });
+});
+
+describe("getEvolution", () => {
+  it("vista diaria: todos los días del mes, con ceros y comparación con el mes anterior", async () => {
+    const r = await getEvolution({ mode: "day", year: 2026, month: 11 });
+
+    expect(r.points).toHaveLength(30);
+    expect(r.points[0].key).toBe("2026-11-01");
+    expect(r.points[29].key).toBe("2026-11-30");
+    expect(r.label).toBe("Noviembre 2026");
+
+    // O1 (12:00) + O2 (23:30 ART del 1/11) = $3000; O3 $800; O6 $3050.
+    expect(r.points.find((p) => p.key === "2026-11-01")!.revenue).toBe(3000);
+    expect(r.points.find((p) => p.key === "2026-11-02")!.revenue).toBe(0);
+    expect(r.points.find((p) => p.key === "2026-11-03")!.revenue).toBe(800);
+    expect(r.points.find((p) => p.key === "2026-11-06")!.revenue).toBe(3050);
+
+    // Mes anterior: 20/10 $1500 y 25/10 $500 (alineado por número de día).
+    expect(r.points.find((p) => p.key === "2026-11-20")!.prevRevenue).toBe(1500);
+    expect(r.points.find((p) => p.key === "2026-11-25")!.prevRevenue).toBe(500);
+
+    expect(r.totals.revenue).toBe(6850);
+    expect(r.totals.orders).toBe(4);
+    expect(r.availableYears).toContain(2026);
+  });
+
+  it("vista semanal: bloques 1-7…29-fin sin solapamientos y última parcial", async () => {
+    const r = await getEvolution({ mode: "week", year: 2026, month: 11 });
+
+    expect(r.points).toHaveLength(5); // noviembre tiene 30 días → 5 semanas
+    expect(r.points[0].label).toBe("Sem 1 (1-7)");
+    expect(r.points[4].label).toBe("Sem 5 (29-30)");
+    // Todas las ventas del escenario caen del 1 al 7.
+    expect(r.points[0].revenue).toBe(6850);
+    expect(r.points[1].revenue).toBe(0);
+    // La suma de las semanas debe igualar el total del mes (no se pierden días).
+    expect(r.totals.revenue).toBe(6850);
+    const sum = r.points.reduce((a, p) => a + p.revenue, 0);
+    expect(sum).toBe(r.totals.revenue);
+  });
+
+  it("vista mensual: 12 meses con ceros y comparación con el año anterior", async () => {
+    const r = await getEvolution({ mode: "month", year: 2026 });
+
+    expect(r.points).toHaveLength(12);
+    expect(r.points[0].label).toBe("Ene");
+    expect(r.points[11].label).toBe("Dic");
+    expect(r.points.find((p) => p.key === "2026-10")!.revenue).toBe(2000);
+    expect(r.points.find((p) => p.key === "2026-11")!.revenue).toBe(6850);
+    expect(r.points.find((p) => p.key === "2026-12")!.revenue).toBe(0);
+    expect(r.totals.revenue).toBe(8850);
+    expect(r.points.find((p) => p.key === "2026-11")!.prevRevenue).toBe(0);
+  });
+
+  it("vista anual: sólo los años con datos, sin años ficticios", async () => {
+    const r = await getEvolution({ mode: "year" });
+
+    expect(r.points.map((p) => p.key)).toEqual(["2026"]);
+    expect(r.points[0].revenue).toBe(8850);
+    expect(r.totals.revenue).toBe(8850);
+    expect(r.label).toBe("Año 2026");
+  });
+
+  it("vista anual: se adapta automáticamente al incorporar un nuevo año", async () => {
+    h.state.db.orders.push(
+      order({
+        id: "o2025",
+        createdAt: "2025-06-10T12:00:00.000Z",
+        payment: "paid",
+        fulfillment: "delivered",
+        shipping: "entregado",
+        method: "transferencia",
+        subtotalCents: 123400,
+        items: [
+          item({
+            productId: "p1",
+            name: "Aventus",
+            brand: "Creed",
+            quantity: 1,
+            unitPriceCents: 123400,
+            costCents: 60000,
+          }),
+        ],
+      })
+    );
+
+    const r = await getEvolution({ mode: "year" });
+    expect(r.points.map((p) => p.key)).toEqual(["2025", "2026"]);
+    expect(r.points.find((p) => p.key === "2025")!.revenue).toBe(1234);
+    expect(r.points.find((p) => p.key === "2026")!.prevRevenue).toBe(1234);
+    expect(r.availableYears).toEqual([2025, 2026]);
+  });
+
+  it("respeta febrero y los años bisiestos", async () => {
+    const feb2027 = await getEvolution({ mode: "day", year: 2027, month: 2 });
+    expect(feb2027.points).toHaveLength(28);
+
+    const feb2028 = await getEvolution({ mode: "day", year: 2028, month: 2 });
+    expect(feb2028.points).toHaveLength(29); // 2028 es bisiesto
+
+    const jan31 = await getEvolution({ mode: "day", year: 2026, month: 1 });
+    expect(jan31.points).toHaveLength(31);
   });
 });

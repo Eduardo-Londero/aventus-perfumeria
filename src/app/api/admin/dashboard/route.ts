@@ -16,6 +16,8 @@ import {
   getRecentActivity,
   getAlerts,
   getProfitability,
+  getEvolution,
+  type EvolutionMode,
 } from "@/lib/server/dashboardService";
 
 export const dynamic = "force-dynamic";
@@ -39,6 +41,14 @@ export async function GET(req: NextRequest) {
       case "series": {
         const granularity = (url.searchParams.get("granularity") as any) || "day";
         return NextResponse.json({ ok: true, data: await getSalesSeries(from, to, granularity) });
+      }
+      case "evolution": {
+        const mode = ((url.searchParams.get("mode") as EvolutionMode) || "day") as EvolutionMode;
+        const yearParam = url.searchParams.get("year");
+        const monthParam = url.searchParams.get("month");
+        const year = yearParam != null && yearParam !== "" ? Number(yearParam) : undefined;
+        const month = monthParam != null && monthParam !== "" ? Number(monthParam) : undefined;
+        return NextResponse.json({ ok: true, ...(await getEvolution({ mode, year, month })) });
       }
       case "monthly": {
         const year = Number(url.searchParams.get("year") || new Date().getFullYear());

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useToast } from "@/context/ToastContext";
@@ -8,9 +8,7 @@ import { dbProducts } from "@/lib/db";
 import { useCatalogSync } from "@/hooks/useCatalogSync";
 import { formatPrice, siteConfig } from "@/config/site";
 import { useAuth } from "@/context/AuthContext";
-import type { PaymentMethod } from "@/types/domain";
 import {
-  buildDashboardCsv,
   buildDashboardPrintHtml,
   formatDateKeyEs,
   type DashboardReport,
@@ -57,11 +55,58 @@ function mondayOf(key: string): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** Rango del período para filtros por día/mes/año de las secciones individuales. */
-function rangeForPeriod(period: "day" | "month" | "year"): { from: string; to: string; label: string } {
-  if (period === "day") return computeRange("today", "", "");
-  if (period === "month") return computeRange("thisMonth", "", "");
-  return computeRange("thisYear", "", "");
+/** Cantidad real de días del mes (respeta años bisiestos). */
+function daysInMonthClient(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/**
+ * Rango exacto para el filtro de Métodos de Pago. Reutiliza la misma lógica
+ * temporal que "Evolución de ventas": día puntual, semana del mes (bloques
+ * 1-7, 8-14, …, última parcial), mes o año.
+ */
+function rangeForPayment(
+  mode: "day" | "week" | "month" | "year",
+  year: number,
+  month: number,
+  day: number,
+  week: number
+): { from: string; to: string; label: string } {
+  const mm = String(month).padStart(2, "0");
+  if (mode === "day") {
+    const last = daysInMonthClient(year, month);
+    const dd = String(Math.min(Math.max(day, 1), last)).padStart(2, "0");
+    return {
+      from: startOfDayArt(`${year}-${mm}-${dd}`),
+      to: endOfDayArt(`${year}-${mm}-${dd}`),
+      label: `${dd}/${mm}/${year}`,
+    };
+  }
+  if (mode === "week") {
+    const last = daysInMonthClient(year, month);
+    const maxWeek = Math.ceil(last / 7);
+    const w = Math.min(Math.max(week, 1), maxWeek);
+    const startDay = (w - 1) * 7 + 1;
+    const endDay = Math.min(w * 7, last);
+    return {
+      from: startOfDayArt(`${year}-${mm}-${String(startDay).padStart(2, "0")}`),
+      to: endOfDayArt(`${year}-${mm}-${String(endDay).padStart(2, "0")}`),
+      label: `Semana ${w} (${startDay}-${endDay}) · ${MONTH_LABELS[month - 1]} ${year}`,
+    };
+  }
+  if (mode === "month") {
+    return rangeForYearMonth(year, month);
+  }
+  return {
+    from: startOfDayArt(`${year}-01-01`),
+    to: endOfDayArt(`${year}-12-31`),
+    label: `Año ${year}`,
+  };
+}
+
+/** GET sin caché del navegador: el panel siempre muestra datos frescos. */
+function fetchJson(url: string): Promise<any> {
+  return fetch(url, { cache: "no-store" }).then((r) => r.json());
 }
 
 const MONTH_LABELS = [
@@ -301,22 +346,27 @@ export default function AdminDashboard() {
   const [evolutionLoading, setEvolutionLoading] = useState(true);
   const [availableYears, setAvailableYears] = useState<number[]>(() => [Number(argDateKey().slice(0, 4)) || new Date().getFullYear()]);
   const [year, setYear] = useState(() => Number(argDateKey().slice(0, 4)) || new Date().getFullYear());
-  // Año+mes actual (ART). Se actualiza al cambiar de mes/año automáticamente.
-  const [monthlyMonth, setMonthlyMonth] = useState(() => Number(argDateKey().slice(5, 7)) || 1);
 
   const [kpis, setKpis] = useState<Kpis | null>(null);
   const [monthly, setMonthly] = useState<{ rows: MonthlyRow[]; bestMonth: string | null; totalRevenue: number; growthVsPrevYear: number | null } | null>(null);
+  const [monthlyLoading, setMonthlyLoading] = useState(true);
   const [productsRank, setProductsRank] = useState<{ top: ProductRank[]; least: ProductRank[]; noSales: string[]; topRevenue: ProductRank[]; all: ProductRank[] } | null>(null);
+  const [productsLoading, setProductsLoading] = useState(true);
   const [payments, setPayments] = useState<PaymentRow[]>([]);
+  const [paymentLoading, setPaymentLoading] = useState(true);
   const [salesByDay, setSalesByDay] = useState<SalesByDayRow[]>([]);
+  const [salesByDayLoading, setSalesByDayLoading] = useState(true);
   const [commercialSummary, setCommercialSummary] = useState<CommercialSummary | null>(null);
   // Filtros por sección (independientes del período global del dashboard).
   const [rankingYear, setRankingYear] = useState(() => Number(argDateKey().slice(0, 4)) || new Date().getFullYear());
   const [rankingMonth, setRankingMonth] = useState(() => Number(argDateKey().slice(5, 7)) || 1);
-  const [paymentPeriod, setPaymentPeriod] = useState<"day" | "month" | "year">("month");
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | null>(null);
-  const [paymentDateFrom, setPaymentDateFrom] = useState<Date | null>(null);
-  const [paymentDateTo, setPaymentDateTo] = useState<Date | null>(null);
+  // Métodos de pago: filtros temporales propios (día/semana/mes/año), con
+  // selectores precisos de día, semana, mes y año.
+  const [paymentMode, setPaymentMode] = useState<"day" | "week" | "month" | "year">("month");
+  const [paymentYear, setPaymentYear] = useState(() => Number(argDateKey().slice(0, 4)) || new Date().getFullYear());
+  const [paymentMonth, setPaymentMonth] = useState(() => Number(argDateKey().slice(5, 7)) || 1);
+  const [paymentDay, setPaymentDay] = useState(() => Number(argDateKey().slice(8, 10)) || 1);
+  const [paymentWeek, setPaymentWeek] = useState(1);
   const [weekdayYear, setWeekdayYear] = useState(() => Number(argDateKey().slice(0, 4)) || new Date().getFullYear());
   const [weekdayMonth, setWeekdayMonth] = useState(() => Number(argDateKey().slice(5, 7)) || 1);
   const [profitabilityPeriod, setProfitabilityPeriod] = useState<"month" | "year">("month");
@@ -325,11 +375,39 @@ export default function AdminDashboard() {
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [alerts, setAlerts] = useState<Alerts | null>(null);
   const [profitability, setProfitability] = useState<Profitability | null>(null);
+  const [profitabilityLoading, setProfitabilityLoading] = useState(true);
   const [loading, setLoading] = useState(true);
 
   const range = useMemo(() => computeRange(preset, customFrom, customTo), [preset, customFrom, customTo]);
   const rankingRange = useMemo(() => rangeForYearMonth(rankingYear, rankingMonth), [rankingYear, rankingMonth]);
-  const paymentRange = useMemo(() => rangeForPeriod(paymentPeriod), [paymentPeriod]);
+  const paymentDaysInMonth = daysInMonthClient(paymentYear, paymentMonth);
+  const paymentWeeksInMonth = Math.ceil(paymentDaysInMonth / 7);
+  const paymentYearOptions = useMemo(
+    () => Array.from(new Set([...availableYears, paymentYear])).sort((a, b) => a - b),
+    [availableYears, paymentYear]
+  );
+  const paymentRange = useMemo(
+    () => rangeForPayment(paymentMode, paymentYear, paymentMonth, paymentDay, paymentWeek),
+    [paymentMode, paymentYear, paymentMonth, paymentDay, paymentWeek]
+  );
+
+  // Al cambiar de mes/año, ajustar día y semana a valores válidos para ese mes
+  // (por ejemplo, 31 → 30 en abril; semana 5 → 4 en febrero).
+  useEffect(() => {
+    if (paymentDay > paymentDaysInMonth) setPaymentDay(paymentDaysInMonth);
+    if (paymentWeek > paymentWeeksInMonth) setPaymentWeek(paymentWeeksInMonth);
+  }, [paymentDay, paymentDaysInMonth, paymentWeek, paymentWeeksInMonth]);
+
+  const paymentTotalCount = payments.reduce((a, p) => a + p.count, 0);
+  const paymentTotalCollected = payments.reduce((a, p) => a + p.collected, 0);
+  const busy =
+    loading ||
+    productsLoading ||
+    salesByDayLoading ||
+    profitabilityLoading ||
+    evolutionLoading ||
+    paymentLoading ||
+    monthlyLoading;
   const weekdayRange = useMemo(() => rangeForYearMonth(weekdayYear, weekdayMonth), [weekdayYear, weekdayMonth]);
   const profitabilityRange = useMemo(() => {
     if (profitabilityPeriod === "year") {
@@ -339,62 +417,154 @@ export default function AdminDashboard() {
     return rangeForYearMonth(profitabilityYear, profitabilityMonth);
   }, [profitabilityPeriod, profitabilityYear, profitabilityMonth]);
 
-  const load = useCallback(async () => {
+  // KPIs y resumen comercial: dependen del período global.
+  const loadKpis = useCallback(async () => {
     setLoading(true);
     try {
       const qs = (extra = "") => `/api/admin/dashboard?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}${extra}`;
-      // Agregar filtros de método de pago
-      const paymentExtra = [
-        `&paymentMethod=${paymentMethod ?? ""}`,
-        `&paymentGranularity=${paymentPeriod ?? "month"}`,
-        paymentDateFrom && `&paymentDateFrom=${argDateKey(paymentDateFrom)}`,
-        paymentDateTo && `&paymentDateTo=${argDateKey(paymentDateTo)}`,
-      ].filter(Boolean).join("");
-      const [k, p, pay, wd, act, al, prof, cs] = await Promise.all([
-        fetch(qs()).then((r) => r.json()),
-        fetch(`/api/admin/dashboard?section=products&from=${encodeURIComponent(rankingRange.from)}&to=${encodeURIComponent(rankingRange.to)}`).then((r) => r.json()),
-        fetch(`/api/admin/dashboard?section=payments&from=${encodeURIComponent(paymentRange.from)}&to=${encodeURIComponent(paymentRange.to)}${paymentExtra}`).then((r) => r.json()),
-        fetch(`/api/admin/dashboard?section=salesByDay&from=${encodeURIComponent(weekdayRange.from)}&to=${encodeURIComponent(weekdayRange.to)}`).then((r) => r.json()),
-        fetch(`/api/admin/dashboard?section=activity`).then((r) => r.json()),
-        fetch(`/api/admin/dashboard?section=alerts`).then((r) => r.json()),
-        fetch(`/api/admin/dashboard?section=profitability&from=${encodeURIComponent(profitabilityRange.from)}&to=${encodeURIComponent(profitabilityRange.to)}`).then((r) => r.json()),
-        fetch(qs("&section=commercialSummary")).then((r) => r.json()),
+      const [k, cs] = await Promise.all([
+        fetchJson(qs()),
+        fetchJson(qs("&section=commercialSummary")),
       ]);
       if (k.ok) setKpis(k);
-      if (p.ok) setProductsRank(p);
-      if (pay.ok) setPayments(pay.data);
-      if (wd.ok) setSalesByDay(wd.data);
-      if (act.ok) setActivity(act.data);
-      if (al.ok) setAlerts(al);
-      if (prof.ok) setProfitability(prof);
       if (cs.ok) setCommercialSummary(cs);
-
-      // monthly
-      const mRes = await fetch(`/api/admin/dashboard?section=monthly&year=${year}`);
-      const m = await mRes.json();
-      if (m.ok) setMonthly(m);
     } catch {
       showToast("No se pudieron cargar las métricas", "error");
     } finally {
       setLoading(false);
     }
-  }, [
-    range,
-    year,
-    rankingRange,
-    paymentRange,
-    paymentMethod,
-    paymentPeriod,
-    paymentDateFrom,
-    paymentDateTo,
-    weekdayRange,
-    profitabilityRange,
-    showToast,
-  ]);
+  }, [range, showToast]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    loadKpis();
+  }, [loadKpis]);
+
+  // Productos: dependen del mes/año del ranking.
+  const loadProducts = useCallback(async () => {
+    setProductsLoading(true);
+    try {
+      const data = await fetchJson(
+        `/api/admin/dashboard?section=products&from=${encodeURIComponent(rankingRange.from)}&to=${encodeURIComponent(rankingRange.to)}`
+      );
+      if (data.ok) setProductsRank(data);
+    } catch {
+      showToast("No se pudo cargar el ranking de productos", "error");
+    } finally {
+      setProductsLoading(false);
+    }
+  }, [rankingRange, showToast]);
+
+  useEffect(() => {
+    loadProducts();
+  }, [loadProducts]);
+
+  // Ventas por día: dependen del mes/año seleccionado.
+  const loadSalesByDay = useCallback(async () => {
+    setSalesByDayLoading(true);
+    try {
+      const data = await fetchJson(
+        `/api/admin/dashboard?section=salesByDay&from=${encodeURIComponent(weekdayRange.from)}&to=${encodeURIComponent(weekdayRange.to)}`
+      );
+      if (data.ok) setSalesByDay(data.data);
+    } catch {
+      showToast("No se pudieron cargar las ventas por día", "error");
+    } finally {
+      setSalesByDayLoading(false);
+    }
+  }, [weekdayRange, showToast]);
+
+  useEffect(() => {
+    loadSalesByDay();
+  }, [loadSalesByDay]);
+
+  // Actividad y alertas: no dependen de filtros.
+  const loadActivity = useCallback(async () => {
+    try {
+      const [act, al] = await Promise.all([
+        fetchJson("/api/admin/dashboard?section=activity"),
+        fetchJson("/api/admin/dashboard?section=alerts"),
+      ]);
+      if (act.ok) setActivity(act.data);
+      if (al.ok) setAlerts(al);
+    } catch {
+      showToast("No se pudieron cargar la actividad y las alertas", "error");
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    loadActivity();
+  }, [loadActivity]);
+
+  // Rentabilidad: depende de su propio período.
+  const loadProfitability = useCallback(async () => {
+    setProfitabilityLoading(true);
+    try {
+      const data = await fetchJson(
+        `/api/admin/dashboard?section=profitability&from=${encodeURIComponent(profitabilityRange.from)}&to=${encodeURIComponent(profitabilityRange.to)}`
+      );
+      if (data.ok) setProfitability(data);
+    } catch {
+      showToast("No se pudo cargar la rentabilidad", "error");
+    } finally {
+      setProfitabilityLoading(false);
+    }
+  }, [profitabilityRange, showToast]);
+
+  useEffect(() => {
+    loadProfitability();
+  }, [loadProfitability]);
+
+  // Rendimiento mensual: se carga aparte para que cambiar el año no recargue
+  // el resto de las métricas.
+  const loadMonthly = useCallback(async () => {
+    setMonthlyLoading(true);
+    // Evita mostrar (o imprimir) los meses del año anterior con la etiqueta nueva.
+    setMonthly(null);
+    try {
+      const res = await fetch(`/api/admin/dashboard?section=monthly&year=${year}`, { cache: "no-store" });
+      const data = await res.json();
+      if (data.ok) setMonthly(data);
+      else showToast("No se pudo cargar el rendimiento mensual", "error");
+    } catch {
+      showToast("No se pudo cargar el rendimiento mensual", "error");
+    } finally {
+      setMonthlyLoading(false);
+    }
+  }, [year, showToast]);
+
+  useEffect(() => {
+    loadMonthly();
+  }, [loadMonthly]);
+
+  // Métodos de pago: se cargan aparte para que cambiar día/semana/mes/año no
+  // recargue el resto del dashboard.
+  const loadPayments = useCallback(async () => {
+    setPaymentLoading(true);
+    // Evita mezclar datos del período anterior con la etiqueta nueva mientras
+    // se resuelve la consulta (también protege al reporte PDF).
+    setPayments([]);
+    try {
+      const res = await fetch(
+        `/api/admin/dashboard?section=payments&from=${encodeURIComponent(paymentRange.from)}&to=${encodeURIComponent(paymentRange.to)}`,
+        { cache: "no-store" }
+      );
+      const data = await res.json();
+      if (data.ok) {
+        // Los métodos que más facturaron primero, para leer rápido el predominio.
+        setPayments(
+          [...data.data].sort((a, b) => b.collected - a.collected || b.count - a.count)
+        );
+      } else showToast("No se pudieron cargar los métodos de pago", "error");
+    } catch {
+      showToast("No se pudieron cargar los métodos de pago", "error");
+    } finally {
+      setPaymentLoading(false);
+    }
+  }, [paymentRange, showToast]);
+
+  useEffect(() => {
+    loadPayments();
+  }, [loadPayments]);
 
   // Evolución de ventas: se carga aparte del resto del dashboard para que
   // cambiar la agrupación/mes/año no recargue todas las métricas.
@@ -404,7 +574,7 @@ export default function AdminDashboard() {
       const q = new URLSearchParams({ section: "evolution", mode: evolutionMode });
       if (evolutionMode !== "year") q.set("year", String(evolutionYear));
       if (evolutionMode === "day" || evolutionMode === "week") q.set("month", String(evolutionMonth));
-      const res = await fetch(`/api/admin/dashboard?${q.toString()}`);
+      const res = await fetch(`/api/admin/dashboard?${q.toString()}`, { cache: "no-store" });
       const data = await res.json();
       if (!data.ok) {
         showToast("No se pudo cargar la evolución de ventas", "error");
@@ -430,6 +600,66 @@ export default function AdminDashboard() {
     loadEvolution();
   }, [loadEvolution]);
 
+  // Refresco manual completo: el botón "Actualizar" actualiza TODAS las
+  // secciones (incluida la evolución, que se carga aparte).
+  const refreshAll = useCallback(() => {
+    void loadKpis();
+    void loadProducts();
+    void loadSalesByDay();
+    void loadActivity();
+    void loadProfitability();
+    void loadMonthly();
+    void loadPayments();
+    void loadEvolution();
+  }, [
+    loadKpis,
+    loadProducts,
+    loadSalesByDay,
+    loadActivity,
+    loadProfitability,
+    loadMonthly,
+    loadPayments,
+    loadEvolution,
+  ]);
+
+  // Refresco automático al volver a la pestaña (máx. una vez por minuto), para
+  // que el panel no quede con datos viejos sin obligar a pulsar nada.
+  const lastAutoRefreshRef = useRef(0);
+  useEffect(() => {
+    lastAutoRefreshRef.current = Date.now();
+  }, []);
+  useEffect(() => {
+    const maybeRefresh = () => {
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastAutoRefreshRef.current < 60_000) return;
+      lastAutoRefreshRef.current = now;
+      void loadKpis();
+      void loadProducts();
+      void loadSalesByDay();
+      void loadActivity();
+      void loadProfitability();
+      void loadMonthly();
+      void loadPayments();
+      void loadEvolution();
+    };
+    window.addEventListener("focus", maybeRefresh);
+    document.addEventListener("visibilitychange", maybeRefresh);
+    return () => {
+      window.removeEventListener("focus", maybeRefresh);
+      document.removeEventListener("visibilitychange", maybeRefresh);
+    };
+  }, [
+    loadKpis,
+    loadProducts,
+    loadSalesByDay,
+    loadActivity,
+    loadProfitability,
+    loadMonthly,
+    loadPayments,
+    loadEvolution,
+  ]);
+
   const maxEvolution = Math.max(
     1,
     ...(evolution?.points ?? []).map((p) => Math.max(p.revenue, p.prevRevenue))
@@ -439,8 +669,7 @@ export default function AdminDashboard() {
       ? Math.max(1, Math.ceil(evolution.points.length / 12))
       : 1;
 
-  // Modelo de reporte a partir del estado actual del dashboard. Lo comparten
-  // la exportación CSV y el reporte imprimible (PDF).
+  // Modelo de reporte a partir del estado actual del dashboard (PDF/impresión).
   const buildReport = useCallback((): DashboardReport | null => {
     if (!kpis) return null;
 
@@ -639,24 +868,6 @@ export default function AdminDashboard() {
     range.label,
   ]);
 
-  const exportCsv = () => {
-    const report = buildReport();
-    if (!report) {
-      showToast("Todavía no hay datos para exportar", "error");
-      return;
-    }
-    const csv = buildDashboardCsv(report);
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = buildReportFileName(report, "csv");
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  };
-
   const printReport = () => {
     const report = buildReport();
     if (!report) {
@@ -699,13 +910,18 @@ export default function AdminDashboard() {
               <input type="date" className="px-3 py-2 border border-gray-300 rounded-lg text-sm" value={customTo} onChange={(e) => setCustomTo(e.target.value)} />
             </>
           )}
-          <button onClick={load} className="px-3 py-2 text-sm bg-gold-600 text-white rounded-lg hover:bg-gold-700">
-            Actualizar
+          <button
+            onClick={refreshAll}
+            disabled={busy}
+            className="px-3 py-2 text-sm bg-gold-600 text-white rounded-lg hover:bg-gold-700 disabled:opacity-60 disabled:cursor-not-allowed"
+          >
+            {busy ? "Actualizando..." : "Actualizar"}
           </button>
-          <button onClick={exportCsv} className="px-3 py-2 text-sm border border-gray-300 rounded-lg hover:bg-gray-50">
-            Exportar CSV
-          </button>
-          <button onClick={printReport} className="px-3 py-2 text-sm border border-gray-300 rounded-lg hover:bg-gray-50">
+          <button
+            onClick={printReport}
+            disabled={busy}
+            className="px-3 py-2 text-sm border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-60 disabled:cursor-not-allowed"
+          >
             Imprimir / PDF
           </button>
         </div>
@@ -908,16 +1124,16 @@ export default function AdminDashboard() {
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 mb-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4">
           <h3 className="text-lg font-semibold text-gray-900">Rendimiento mensual</h3>
-          <div className="flex items-center gap-2 text-sm">
-            <select className="px-2 py-1 border border-gray-300 rounded text-sm" value={monthlyMonth} onChange={(e) => setMonthlyMonth(Number(e.target.value))} aria-label="Mes">
-              {MONTH_OPTIONS.map((m) => (<option key={m.value} value={m.value}>{m.label}</option>))}
-            </select>
+          <label className="flex items-center gap-1 text-sm">
+            Año
             <select className="px-2 py-1 border border-gray-300 rounded text-sm" value={year} onChange={(e) => setYear(Number(e.target.value))} aria-label="Año">
               {YEAR_OPTIONS.map((y) => (<option key={y} value={y}>{y}</option>))}
             </select>
-          </div>
+          </label>
         </div>
-        {monthly && (
+        {monthlyLoading ? (
+          <p className="text-sm text-gray-500">Cargando rendimiento mensual...</p>
+        ) : monthly ? (
           <>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4 text-sm">
               <div><p className="text-xs text-gray-500">Mejor mes</p><p className="font-semibold">{monthly.bestMonth ? bucketLabel(monthly.bestMonth) : "-"}</p></div>
@@ -969,7 +1185,7 @@ export default function AdminDashboard() {
               <p><span className="font-medium">VAR (%)</span>: variación porcentual de la facturación respecto al período anterior equivalente. Ej: septiembre 2026 vs septiembre 2025. Si no hay datos en el período anterior, muestra <span className="font-medium">s/d</span>, no inventa un porcentaje.</p>
             </div>
           </>
-        )}
+        ) : null}
       </div>
 
       {/* Productos más / menos vendidos */}
@@ -988,48 +1204,128 @@ export default function AdminDashboard() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
         <ProductsRankCard
           title="Productos más vendidos"
-          rows={productsRank?.top ?? []}
-          emptyText="Sin ventas en el período."
+          rows={productsLoading ? [] : productsRank?.top ?? []}
+          emptyText={productsLoading ? "Cargando..." : "Sin ventas en el período."}
           variant="top"
         />
         <ProductsRankCard
           title="Productos menos vendidos"
-          rows={productsRank?.least ?? []}
-          emptyText="Sin productos en el período."
+          rows={productsLoading ? [] : productsRank?.least ?? []}
+          emptyText={productsLoading ? "Cargando..." : "Sin productos en el período."}
           variant="least"
         />
       </div>
 
       {/* Métodos de pago */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 mb-6">
-        <h3 className="text-lg font-semibold text-gray-900 mb-2">Métodos de pago (cobrados)</h3>
-        <label className="flex items-center gap-1 text-xs mb-3">
-          Período
-          <select className="px-2 py-1 border border-gray-300 rounded" value={paymentPeriod} onChange={(e) => setPaymentPeriod(e.target.value as "day" | "month" | "year")}>
-            <option value="day">Día</option>
-            <option value="month">Mes</option>
-            <option value="year">Año</option>
-          </select>
-        </label>
-        {payments.length === 0 ? (
-          <p className="text-sm text-gray-500">Sin pagos confirmados.</p>
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 mb-3">
+          <h3 className="text-lg font-semibold text-gray-900">Métodos de pago (cobrados)</h3>
+          <span className="text-xs text-gray-400">{paymentRange.label}</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs mb-3">
+          <label className="flex items-center gap-1">
+            Vista
+            <select
+              className="px-2 py-1 border border-gray-300 rounded"
+              value={paymentMode}
+              onChange={(e) => setPaymentMode(e.target.value as "day" | "week" | "month" | "year")}
+              aria-label="Agrupación de métodos de pago"
+            >
+              <option value="day">Diaria</option>
+              <option value="week">Semanal</option>
+              <option value="month">Mensual</option>
+              <option value="year">Anual</option>
+            </select>
+          </label>
+          {paymentMode === "day" && (
+            <label className="flex items-center gap-1">
+              Día
+              <select
+                className="px-2 py-1 border border-gray-300 rounded"
+                value={Math.min(paymentDay, paymentDaysInMonth)}
+                onChange={(e) => setPaymentDay(Number(e.target.value))}
+                aria-label="Día"
+              >
+                {Array.from({ length: paymentDaysInMonth }, (_, i) => i + 1).map((d) => (
+                  <option key={d} value={d}>{d}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {paymentMode === "week" && (
+            <label className="flex items-center gap-1">
+              Semana
+              <select
+                className="px-2 py-1 border border-gray-300 rounded"
+                value={Math.min(paymentWeek, paymentWeeksInMonth)}
+                onChange={(e) => setPaymentWeek(Number(e.target.value))}
+                aria-label="Semana del mes"
+              >
+                {Array.from({ length: paymentWeeksInMonth }, (_, i) => {
+                  const w = i + 1;
+                  const start = (w - 1) * 7 + 1;
+                  const end = Math.min(w * 7, paymentDaysInMonth);
+                  return <option key={w} value={w}>Sem {w} ({start}-{end})</option>;
+                })}
+              </select>
+            </label>
+          )}
+          {paymentMode !== "year" && (
+            <label className="flex items-center gap-1">
+              Mes
+              <select
+                className="px-2 py-1 border border-gray-300 rounded"
+                value={paymentMonth}
+                onChange={(e) => setPaymentMonth(Number(e.target.value))}
+                aria-label="Mes"
+              >
+                {MONTH_OPTIONS.map((m) => (<option key={m.value} value={m.value}>{m.label}</option>))}
+              </select>
+            </label>
+          )}
+          <label className="flex items-center gap-1">
+            Año
+            <select
+              className="px-2 py-1 border border-gray-300 rounded"
+              value={paymentYear}
+              onChange={(e) => setPaymentYear(Number(e.target.value))}
+              aria-label="Año"
+            >
+              {paymentYearOptions.map((y) => (<option key={y} value={y}>{y}</option>))}
+            </select>
+          </label>
+        </div>
+        {paymentLoading ? (
+          <p className="text-sm text-gray-500">Cargando métodos de pago...</p>
+        ) : payments.length === 0 ? (
+          <p className="text-sm text-gray-500">Sin pagos confirmados en el período seleccionado.</p>
         ) : (
           <div className="space-y-3">
+            <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-gray-500">
+              <span>Operaciones: <strong className="text-gray-900">{paymentTotalCount}</strong></span>
+              <span>Total cobrado: <strong className="text-gray-900">{formatPrice(paymentTotalCollected)}</strong></span>
+            </div>
             {payments.map((p) => (
-              <div key={p.method} className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm font-medium text-gray-900 capitalize">{p.method.replace("_", " ")}</p>
-                  <p className="text-xs text-gray-500">{p.count} operaciones</p>
+              <div key={p.method}>
+                <div className="flex items-center justify-between text-sm">
+                  <div>
+                    <p className="font-medium text-gray-900 capitalize">{p.method.replace(/_/g, " ")}</p>
+                    <p className="text-xs text-gray-500">{p.count} operaciones · {p.share.toFixed(1)}% del cobrado</p>
+                  </div>
+                  <p className="font-medium">{formatPrice(p.collected)}</p>
                 </div>
-                <div className="text-right">
-                  <p className="text-sm font-medium">{formatPrice(p.collected)}</p>
-                  <p className="text-xs text-gray-400">{p.share.toFixed(1)}%</p>
+                <div className="h-2 bg-gray-100 rounded mt-1 overflow-hidden">
+                  <div className="h-full bg-gold-500 rounded" style={{ width: `${Math.max(2, p.share)}%` }} />
                 </div>
               </div>
             ))}
           </div>
         )}
-        <p className="text-[10px] text-gray-400 mt-3">Método · operaciones · importe total cobrado · % sobre total cobrado. Sólo pagos confirmados. Métodos sin operaciones no se muestran; nuevos métodos se incluyen sin cambiar el dashboard.</p>
+        <p className="text-[10px] text-gray-400 mt-3">
+          Sólo pagos confirmados y pedidos válidos. El período se calcula en hora argentina;
+          la semana se agrupa en bloques de 7 días (1-7, 8-14, …, última parcial), igual que Evolución de ventas.
+          Métodos sin operaciones no se muestran.
+        </p>
       </div>
 
       {/* Ventas por día (no resumen semanal) */}
@@ -1043,7 +1339,9 @@ export default function AdminDashboard() {
             {YEAR_OPTIONS.map((y) => (<option key={y} value={y}>{y}</option>))}
           </select>
         </div>
-        {salesByDay.length === 0 ? (
+        {salesByDayLoading ? (
+          <p className="text-sm text-gray-500">Cargando ventas por día...</p>
+        ) : salesByDay.length === 0 ? (
           <p className="text-sm text-gray-500">Sin días en el período.</p>
         ) : (
           <div className="overflow-x-auto max-h-96 overflow-y-auto">
@@ -1158,8 +1456,10 @@ export default function AdminDashboard() {
             </select>
           </div>
         </div>
-        {!profitability ? (
+        {profitabilityLoading ? (
           <p className="text-sm text-gray-500">Cargando...</p>
+        ) : !profitability ? (
+          <p className="text-sm text-gray-500">No se pudo cargar la rentabilidad.</p>
         ) : !profitability.hasCostData ? (
           <p className="text-sm text-gray-500">
             No hay pedidos válidos del período con costo de adquisición completo.
@@ -1215,21 +1515,6 @@ export default function AdminDashboard() {
       </div>
     </div>
   );
-}
-
-function slugifyFileName(value: string): string {
-  return value
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-zA-Z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .toLowerCase();
-}
-
-function buildReportFileName(report: DashboardReport, ext: string): string {
-  const date = new Date().toISOString().slice(0, 10);
-  const parts = [report.title, report.periodLabel, date].map(slugifyFileName).filter(Boolean);
-  return `${parts.join("-")}.${ext}`;
 }
 
 function fmtPct(v: number | null): string {

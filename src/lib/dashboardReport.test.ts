@@ -1,5 +1,5 @@
 /**
- * Pruebas de la librería de reportes del dashboard (CSV + HTML imprimible).
+ * Pruebas de la librería de reportes del dashboard (formato y HTML imprimible).
  * Funciones puras: se ejecutan en Node sin navegador.
  */
 
@@ -7,7 +7,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildChartSvg,
-  buildDashboardCsv,
   buildDashboardPrintHtml,
   formatDateKeyEs,
   formatIntEs,
@@ -57,11 +56,6 @@ function makeReport(): DashboardReport {
           ],
         ],
       },
-      {
-        title: "Producto; raro",
-        headers: ["Nombre"],
-        rows: [[{ value: 'A "B" ; C', type: "text" }]],
-      },
     ],
   };
 }
@@ -80,37 +74,6 @@ describe("formato es-AR", () => {
     expect(formatDateKeyEs("2026-11-01")).toBe("01/11/2026");
     expect(formatDateKeyEs("2026-11")).toBe("11/2026");
     expect(formatDateKeyEs("2026")).toBe("2026");
-  });
-});
-
-describe("buildDashboardCsv", () => {
-  it("incluye BOM, encabezado del reporte, resumen y tablas separadas por ;", () => {
-    const csv = buildDashboardCsv(makeReport());
-
-    expect(csv.startsWith("\uFEFF")).toBe(true);
-    expect(csv).toContain("\r\n"); // CRLF para Excel
-    expect(csv).toContain("Aventus Perfumería");
-    expect(csv).toContain("Reporte comercial — Dashboard");
-    expect(csv).toContain("Período;Noviembre 2026");
-    expect(csv).toContain("Generado;08/12/2026 10:30");
-    expect(csv).toContain("RESUMEN EJECUTIVO");
-    expect(csv).toContain("Facturación del período;$ 6.850;+10,0% vs período anterior");
-    expect(csv).toContain("Período;Facturación (ARS);Pedidos");
-    // Importe numérico es-AR y pedidos sin separador de miles.
-    expect(csv).toContain("01/11;3.000,00;2");
-  });
-
-  it("escapa correctamente celdas con ; y comillas", () => {
-    const csv = buildDashboardCsv(makeReport());
-    expect(csv).toContain('"Producto; raro"');
-    expect(csv).toContain('"A ""B"" ; C"');
-  });
-
-  it("incluye todos los meses/tablas sin duplicar filas", () => {
-    const csv = buildDashboardCsv(makeReport());
-    const evolutionRows = csv.split("\r\n").filter((l) => l.startsWith("01/11;"));
-    // La fila aparece una vez en la tabla (el resumen usa otra etiqueta).
-    expect(evolutionRows).toHaveLength(1);
   });
 });
 

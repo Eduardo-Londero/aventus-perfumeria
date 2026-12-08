@@ -1,14 +1,10 @@
 /**
- * Reporte del Dashboard administrativo (CSV + HTML imprimible / PDF)
- * ===================================================================
+ * Reporte del Dashboard administrativo (HTML imprimible / PDF)
+ * ===========================================================
  * Módulo PURO (sin React, sin red, sin DOM): recibe un modelo ya armado a
- * partir de los datos que muestra el dashboard y genera:
- *
- *   - `buildDashboardCsv`: CSV con BOM UTF-8, delimitador `;` (Excel es-AR),
- *     encabezado con nombre del reporte, período y fecha de generación,
- *     resumen ejecutivo y tablas. Importes con coma decimal y punto de miles.
- *   - `buildDashboardPrintHtml`: documento HTML autónomo y estilizado para
- *     imprimir o guardar como PDF (A4, tablas repetibles, sin cortar filas).
+ * partir de los datos que muestra el dashboard y genera un documento HTML
+ * autónomo y estilizado para imprimir o guardar como PDF (A4, tablas
+ * repetibles, sin cortar filas).
  *
  * La página sólo mapea su estado a `DashboardReport`; el formato vive acá para
  * que sea consistente y testeable.
@@ -91,62 +87,6 @@ export function formatDateKeyEs(key: string): string {
   if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`;
   if (parts.length === 2) return `${parts[1]}/${parts[0]}`;
   return key;
-}
-
-// ---------------------------------------------------------------------------
-// CSV
-// ---------------------------------------------------------------------------
-
-function cellToCsv(cell: ReportCell): string {
-  const type = cell.type ?? "text";
-  if (cell.value == null || cell.value === "") return "";
-  if (typeof cell.value === "number") {
-    if (type === "money") return formatMoneyEs(cell.value);
-    if (type === "pct") return formatPctEs(cell.value);
-    if (type === "int") return String(Math.round(cell.value));
-    return String(cell.value);
-  }
-  if (type === "date") return formatDateKeyEs(cell.value);
-  return cell.value;
-}
-
-function escapeCsv(value: string): string {
-  if (/[";\r\n]/.test(value)) {
-    return `"${value.replace(/"/g, '""')}"`;
-  }
-  return value;
-}
-
-/**
- * Construye el CSV completo. Usa `;` como delimitador (Excel es-AR), BOM UTF-8
- * para conservar acentos y CRLF para máxima compatibilidad.
- */
-export function buildDashboardCsv(report: DashboardReport): string {
-  const lines: string[] = [];
-  const push = (...cells: string[]) => lines.push(cells.map(escapeCsv).join(";"));
-
-  push(report.storeName);
-  push(report.title);
-  push("Período", report.periodLabel);
-  push("Generado", report.generatedAtLabel);
-  lines.push("");
-
-  push("RESUMEN EJECUTIVO");
-  for (const item of report.summary) {
-    push(item.label, item.value, item.hint ?? "");
-  }
-
-  for (const table of report.tables) {
-    lines.push("");
-    push(table.title);
-    if (table.note) push(table.note);
-    push(...table.headers);
-    for (const row of table.rows) {
-      push(...row.map(cellToCsv));
-    }
-  }
-
-  return "\uFEFF" + lines.join("\r\n") + "\r\n";
 }
 
 // ---------------------------------------------------------------------------

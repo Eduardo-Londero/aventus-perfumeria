@@ -17,16 +17,22 @@
 import { useState } from "react";
 import Image from "next/image";
 import { useToast } from "@/context/ToastContext";
-import { dbBanners } from "@/lib/db";
+import { dbBanners, dbBrands, dbCategories, dbHomeSections } from "@/lib/db";
 import { Banner } from "@/types/cms";
 import { useCatalogSync } from "@/hooks/useCatalogSync";
 import { useConfirm } from "@/hooks/useConfirm";
 import ImageField from "@/components/ui/ImageField";
 import {
+  BANNER_DESTINATION_GROUP_LABELS,
+  BANNER_DESTINATION_GROUP_ORDER,
   BANNER_STATUS_LABELS,
   BANNER_TYPES,
+  BANNER_TYPE_DESCRIPTIONS,
   BANNER_TYPE_LABELS,
+  CUSTOM_BANNER_DESTINATION,
   bannerStatus,
+  buildBannerDestinations,
+  type BannerDestination,
 } from "@/lib/banners";
 
 /** Estado del modal: `form` abierto ⇒ hay algo que guardar/cancelar. */
@@ -50,12 +56,25 @@ export default function AdminBannersPage() {
   const { showToast } = useToast();
   const { confirm, dialog } = useConfirm();
   const [banners, setBanners] = useState<Banner[]>([]);
+  const [destinations, setDestinations] = useState<BannerDestination[]>([]);
   const [form, setForm] = useState<Banner | null>(null);
   const [isNew, setIsNew] = useState(false);
+  // Solo UI: el `<select>` no distingue por sí solo una ruta personalizada.
+  const [customLink, setCustomLink] = useState(false);
 
   // El servidor rechazó la escritura ⇒ db.ts revirtió en memoria: acá se
   // vuelve a leer la lista real y se avisa con toast (mensaje del servidor).
-  useCatalogSync(() => setBanners(dbBanners.getAll()));
+  // Los destinos se arman con categorías, marcas y secciones REALES del CMS.
+  useCatalogSync(() => {
+    setBanners(dbBanners.getAll());
+    setDestinations(
+      buildBannerDestinations({
+        categories: dbCategories.getAll(),
+        brands: dbBrands.getAll(),
+        sections: dbHomeSections.getAll(),
+      })
+    );
+  });
 
   /** Persiste la colección COMPLETA (write-through optimista). */
   const commit = (next: Banner[], message: string) => {
@@ -80,11 +99,13 @@ export default function AdminBannersPage() {
       banners.length === 0
         ? 1
         : Math.max(...banners.map((b) => b.order)) + 1;
+    setCustomLink(false);
     setForm(blankBanner(nextOrder));
     setIsNew(true);
   };
 
   const handleEdit = (banner: Banner) => {
+    setCustomLink(false);
     setForm(banner);
     setIsNew(false);
   };
@@ -111,14 +132,25 @@ export default function AdminBannersPage() {
 
   const handleSaveForm = () => {
     if (!form) return;
-    if (!form.title.trim()) {
+
+    // La ruta puede venir de una opción del selector o del campo custom.
+    const nextForm: Banner = { ...form, buttonLink: form.buttonLink.trim() };
+
+    if (!nextForm.title.trim()) {
       showToast("Ingresá un título para el banner", "error");
       return;
     }
+    if (nextForm.buttonText.trim() && !nextForm.buttonLink) {
+      showToast(
+        "Elegí un destino para el botón o quitá el texto del botón",
+        "error"
+      );
+      return;
+    }
     if (
-      form.startDate &&
-      form.endDate &&
-      form.endDate < form.startDate
+      nextForm.startDate &&
+      nextForm.endDate &&
+      nextForm.endDate < nextForm.startDate
     ) {
       showToast("La fecha final no puede ser anterior a la inicial", "error");
       return;
@@ -126,11 +158,57 @@ export default function AdminBannersPage() {
 
     const current = sorted();
     const next = isNew
-      ? [...current, form]
-      : current.map((b) => (b.id === form.id ? form : b));
+      ? [...current, nextForm]
+      : current.map((b) => (b.id === nextForm.id ? nextForm : b));
 
     commit(next, isNew ? "Banner creado correctamente" : "Banner actualizado");
     setForm(null);
+    setCustomLink(false);
+  };
+
+  // Opciones agrupadas para el `<select>` (las vacías no se renderizan).
+  const destinationGroups = BANNER_DESTINATION_GROUP_ORDER.map((group) => ({
+    group,
+    label: BANNER_DESTINATION_GROUP_LABELS[group],
+    items: destinations.filter((destination) => destination.group === group),
+  })).filter((group) => group.items.length > 0);
+
+  // Un banner viejo puede tener una ruta que ya no está entre las opciones:
+  // se muestra como "Personalizado" y se conserva tal cual hasta editarla.
+  const formDestinationIsKnown = form
+    ? destinations.some((destination) => destination.value === form.buttonLink)
+    : false;
+  const isCustomDestination = form
+    ? customLink ||
+      (form.buttonLink.trim() !== "" && !formDestinationIsKnown)
+    : false;
+  const destinationSelectValue = form
+    ? isCustomDestination
+      ? CUSTOM_BANNER_DESTINATION
+      : form.buttonLink
+    : "";
+
+  const handleDestinationChange = (value: string) => {
+    if (!form) return;
+    if (value === CUSTOM_BANNER_DESTINATION) {
+      setCustomLink(true);
+      // Al pasar de una opción conocida a personalizada, arrancamos vacío.
+      if (formDestinationIsKnown) {
+        setForm({ ...form, buttonLink: "" });
+      }
+      return;
+    }
+    setCustomLink(false);
+    setForm({ ...form, buttonLink: value });
+  };
+
+  const destinationLabel = (link: string) =>
+    destinations.find((destination) => destination.value === link)?.label ??
+    link;
+
+  const closeForm = () => {
+    setForm(null);
+    setCustomLink(false);
   };
 
   return (
@@ -172,16 +250,16 @@ export default function AdminBannersPage() {
               return (
                 <div
                   key={banner.id}
-                  className="flex items-center gap-4 p-4 border border-gray-200 rounded-lg"
+                  className="flex flex-col gap-4 p-4 border border-gray-200 rounded-lg sm:flex-row sm:items-center"
                 >
-                  <div className="relative w-28 h-16 bg-gray-100 rounded overflow-hidden flex-shrink-0">
+                  <div className="relative w-full h-40 bg-gray-100 rounded overflow-hidden flex-shrink-0 sm:w-28 sm:h-16">
                     {banner.image ? (
                       <Image
                         src={banner.image}
                         alt={banner.title}
                         fill
                         className="object-cover"
-                        sizes="112px"
+                        sizes="(max-width: 640px) 100vw, 112px"
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-[10px] text-gray-400">
@@ -217,6 +295,11 @@ export default function AdminBannersPage() {
                         {banner.subtitle}
                       </p>
                     )}
+                    {banner.buttonLink && (
+                      <p className="text-xs text-gray-400 truncate">
+                        Botón: {destinationLabel(banner.buttonLink)}
+                      </p>
+                    )}
                     <p className="text-xs text-gray-400 mt-1">
                       {banner.startDate || banner.endDate
                         ? `Vigencia: ${banner.startDate || "sin inicio"} → ${
@@ -226,7 +309,7 @@ export default function AdminBannersPage() {
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 sm:justify-end">
                     <span className="text-sm text-gray-500 mr-1">
                       #{banner.order}
                     </span>
@@ -373,19 +456,67 @@ export default function AdminBannersPage() {
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Link del botón
+                    Destino del botón
                   </label>
-                  <input
-                    type="text"
-                    value={form.buttonLink}
-                    onChange={(e) =>
-                      setForm({ ...form, buttonLink: e.target.value })
-                    }
-                    placeholder="/perfumes"
+                  <select
+                    value={customLink ? CUSTOM_BANNER_DESTINATION : (form.buttonLink || "" || CUSTOM_BANNER_DESTINATION)}
+                    onChange={(e) => handleDestinationChange(e.target.value)}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
-                  />
+                  >
+                    <option value={CUSTOM_BANNER_DESTINATION} disabled>
+                      --- Seleccionar destino ---</option>
+                    {MAIN_DESTINATIONS.map((destination) => (
+                      <option
+                        key={destination.value}
+                        value={destination.value}
+                        selected={form.buttonLink === destination.value}
+                      >
+                        {destination.label}
+                      </option>
+                    ))}
+                    {destinationGroups.flatMap((group) =>
+                      group.items.map((destination) => (
+                        <option
+                          key={destination.value}
+                          value={destination.value}
+                          selected={form.buttonLink === destination.value}
+                        >
+                          {destination.label}
+                        </option>
+                      ))
+                    )}
+                    {formDestinationIsKnown
+                      ? null
+                      : (
+                        <option
+                          value={form.buttonLink}
+                          className="text-gray-500"
+                        >
+                          (Personalizado: {form.buttonLink})
+                        </option>
+                      )}
+                  </select>
                 </div>
               </div>
+
+              {customLink && (
+                <div className="mt-3 p-3 bg-gray-50 rounded-lg text-sm text-gray-700">
+                  <p className="font-medium mb-1">Ruta personalizada</p>
+                  <p className="text-xs">
+                    Ingresá la ruta completa (ej. <code>/perfumes?categoria=hombre</code>,
+                    <code>/marcas/dior</code> o <code>/#featured</code>).
+                  </p>
+                  <input
+                    type="text"
+                    value={form.buttonLink || ""}
+                    onChange={(e) =>
+                      setForm({ ...form, buttonLink: e.target.value.trim() })
+                    }
+                    placeholder="Ruta personalizada..."
+                    className="w-full px-3 py-1 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500 mt-1"
+                  />
+                </div>
+              )}
 
               <div className="grid grid-cols-3 gap-3">
                 <div>
@@ -408,6 +539,11 @@ export default function AdminBannersPage() {
                       </option>
                     ))}
                   </select>
+                  {form.type && (
+                    <p className="mt-1 text-xs text-gray-500">
+                      {BANNER_TYPE_DESCRIPTIONS[form.type as BannerType]}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
@@ -486,6 +622,33 @@ export default function AdminBannersPage() {
                 Guardar
               </button>
             </div>
+
+            {/* Ayuda contextual de los tipos de banner */}
+            {form && (
+              <div className="mt-6 p-4 bg-charcoal-50 rounded-lg text-xs text-gray-600">
+                <h4 className="font-medium text-gray-800 mb-2">Tipos de banner</h4>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <strong>Promoción:</strong> {BANNER_TYPE_DESCRIPTIONS.promotion}
+                  </div>
+                  <div>
+                    <strong>Descuento:</strong> {BANNER_TYPE_DESCRIPTIONS.discount}
+                  </div>
+                  <div>
+                    <strong>Colección:</strong> {BANNER_TYPE_DESCRIPTIONS.collection}
+                  </div>
+                  <div>
+                    <strong>Temporada:</strong> {BANNER_TYPE_DESCRIPTIONS.season}
+                  </div>
+                  <div>
+                    <strong>Lanzamiento:</strong> {BANNER_TYPE_DESCRIPTIONS.launch}
+                  </div>
+                  <div>
+                    <strong>Campaña:</strong> {BANNER_TYPE_DESCRIPTIONS.campaign}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

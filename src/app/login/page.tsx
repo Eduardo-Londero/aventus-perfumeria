@@ -23,10 +23,10 @@ function LoginForm() {
     const newErrors: Record<string, string> = {};
 
     if (!form.email.trim()) {
-      newErrors.email = "El email es requerido";
-    } else if (!/\S+@\S+\.\S+/.test(form.email)) {
-      newErrors.email = "Por favor ingresá un email válido";
+      newErrors.email = "El email o usuario es requerido";
     }
+    // No exigir email aquí: empleados ingresan con `username`; clientes con
+    // email. La validez del formato la verifica el backend según el flujo.
 
     if (!form.password) {
       newErrors.password = "La contraseña es requerida";
@@ -45,11 +45,15 @@ function LoginForm() {
 
     if (result.ok) {
       // Redirigir según el rol efectivamente otorgado por el servidor
-      if (result.role === "admin") {
-        // Si venía desde el panel (reason = session_expired) o tenía next admin, ir a /admin
+      if (result.role === "admin" || result.role === "employee") {
+        // Si venía desde el panel o tenía `next` admin, conservarlo.
+        // Empleado aterriza en Pedidos; Admin en Dashboard (middleware redirige
+        // empleado /admin → /admin/pedidos).
         const targetAdmin = nextPath && nextPath.startsWith("/admin")
           ? nextPath
-          : "/admin";
+          : result.role === "employee"
+            ? "/admin/pedidos"
+            : "/admin";
         router.push(targetAdmin);
       } else {
         // Cliente: ?next= solo acepta rutas INTERNAS del sitio (empieza con una
@@ -142,15 +146,15 @@ function LoginForm() {
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
               <label className="block text-sm text-charcoal-600 mb-1.5">
-                Email
+                Email o usuario
               </label>
               <input
-                type="email"
+                type="text"
                 name="email"
                 value={form.email}
                 onChange={handleChange}
                 className={`input-aventus ${errors.email ? "border-red-500" : ""}`}
-                placeholder="tu@email.com"
+                placeholder="tu@email.com o usuario"
               />
               {errors.email && (
                 <p className="text-xs text-red-500 mt-1">{errors.email}</p>

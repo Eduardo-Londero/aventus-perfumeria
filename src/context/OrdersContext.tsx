@@ -51,7 +51,7 @@ const OrdersContext = createContext<OrdersContextType | undefined>(undefined);
 export function OrdersProvider({ children }: { children: ReactNode }) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const { user, isAdmin, isLoading: authLoading } = useAuth();
+  const { user, isStaff, isLoading: authLoading } = useAuth();
   const { showToast } = useToast();
 
   // Arranque de la capa de datos (siembra local en el modo histórico).
@@ -67,17 +67,17 @@ export function OrdersProvider({ children }: { children: ReactNode }) {
 
   /**
    * Fuente de pedidos según quién mira (solo backend `supabase`):
-   *  - admin (cookie del panel) → TODOS los pedidos (/api/admin/orders,
-   *    service_role: el admin no tiene sesión de Supabase Auth);
+   *  - admin/empleado (cookie panel) → TODOS los pedidos (/api/admin/orders,
+   *    service_role protegido por `requireStaff`; no requiere Supabase Auth);
    *  - cliente autenticado      → los suyos (RLS orders_owner_read);
    *  - sin sesión               → ninguno.
    */
   const loadOrdersForViewer = useCallback(async (): Promise<Order[]> => {
     if (!IS_SUPABASE_BACKEND) return dbOrders.getAll();
-    if (isAdmin) return fetchAllOrdersAdmin();
+    if (isStaff) return fetchAllOrdersAdmin(); // requireStaff: admin + empleado
     if (user) return fetchUserRemoteOrders();
     return [];
-  }, [isAdmin, user]);
+  }, [isStaff, user]);
 
   // Carga remota cuando cambia el visor (o termina la carga del auth).
   useEffect(() => {

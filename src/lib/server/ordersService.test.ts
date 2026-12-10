@@ -287,7 +287,21 @@ describe("updateOrder · stock", () => {
     expect(product().sold_count).toBe(10); // 8 + 2
     expect(order().stock_released).toBe(false);
     expect(order().fulfillment_status).toBe("processing");
+    // `confirmado` no fuerza pago; `cancelado` había marcado refunded.
+    expect(order().payment_status).toBe("refunded");
+  });
+
+  it("actualizar logística + pago en la misma petición respeta campos separados", async () => {
+    await updateOrder(
+      "AV-1001",
+      { status: "enviado", payment: { status: "paid" }, shipping: { trackingCode: "T123" } },
+      "admin"
+    );
+
+    expect(order().fulfillment_status).toBe("shipped");
     expect(order().payment_status).toBe("paid");
+    expect(order().shipping_status).toBe("sin_preparar"); // shipping separado
+    expect(order().shipping_tracking_code).toBe("T123");
   });
 
   it("el ciclo cancelar → reactivar deja el stock como al principio", async () => {

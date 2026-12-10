@@ -109,8 +109,8 @@ export interface DbStatus {
 
 /**
  * Traduce el estado de negocio a las columnas de la DB.
- * `currentPayment` solo se usa en "cancelado": un pedido ya pagado queda
- * como `refunded`, el resto como `expired`.
+ * `currentPayment` solo se usa en "cancelado": `paid`, `partial`, `refunded`
+ * y `discrepancy` quedan/terminan en `refunded`; el resto en `expired`.
  */
 export function domainToDbStatus(
   status: OrderStatus,
@@ -140,12 +140,13 @@ export function domainToDbStatus(
         fulfillment_status: "delivered",
       };
     case "cancelado": {
-      const paid =
+      const refundable =
         currentPayment === "paid" ||
+        currentPayment === "partial" ||
         currentPayment === "refunded" ||
         currentPayment === "discrepancy";
       return {
-        payment_status: paid ? "refunded" : "expired",
+        payment_status: refundable ? "refunded" : "expired",
         fulfillment_status: "cancelled",
       };
     }

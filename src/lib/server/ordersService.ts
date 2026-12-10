@@ -531,8 +531,15 @@ export async function updateOrder(
   if (input.status !== undefined) {
     const db = domainToDbStatus(input.status, current.payment_status);
     if (db.payment_status !== current.payment_status || db.fulfillment_status !== current.fulfillment_status) {
-      patch.payment_status = db.payment_status;
+      // Estados independientes:
+      //   - pago se actualiza por `input.payment`, no por `input.status`.
+      //   - logística se actualiza aquí.
+      // Sólo `cancelado` administra automáticamente el pago (reembolso vs
+      // cancelado sin pago) si no se indica `payment.status` explícitamente.
       patch.fulfillment_status = db.fulfillment_status;
+      if (input.status === "cancelado" && input.payment?.status === undefined) {
+        patch.payment_status = db.payment_status;
+      }
       activity.push({ event_type: "status_changed", field: "status", old_value: current.fulfillment_status, new_value: db.fulfillment_status });
 
       // Cancelar → liberar stock (una vez)

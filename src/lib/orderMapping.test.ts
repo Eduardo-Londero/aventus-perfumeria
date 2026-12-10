@@ -80,6 +80,14 @@ describe("estados: dominio → DB", () => {
       payment_status: "expired",
       fulfillment_status: "cancelled",
     });
+    expect(domainToDbStatus("cancelado", "partial")).toEqual({
+      payment_status: "refunded",
+      fulfillment_status: "cancelled",
+    });
+    expect(domainToDbStatus("cancelado", "refunded")).toEqual({
+      payment_status: "refunded",
+      fulfillment_status: "cancelled",
+    });
   });
 });
 

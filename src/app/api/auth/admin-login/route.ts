@@ -303,5 +303,3 @@ function errorResponse(error: unknown): NextResponse {
   );
 }
 
-/** Dominio de emails técnicos de empleados. */
-const EMPLOYEE_EMAIL_DOMAIN = "empleados.aventus.login";

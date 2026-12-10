@@ -41,14 +41,27 @@ describe("estados: dominio → DB", () => {
       fulfillment_status: "awaiting_payment",
     });
     expect(domainToDbStatus("confirmado")).toEqual({
-      payment_status: "paid",
+      payment_status: "pending", // no forzar pago; acción separada
       fulfillment_status: "processing",
     });
     expect(domainToDbStatus("enviado")).toEqual({
-      payment_status: "paid",
+      payment_status: "pending", // envío ≠ pago
       fulfillment_status: "shipped",
     });
     expect(domainToDbStatus("entregado")).toEqual({
+      payment_status: "pending", // entrega ≠ pago
+      fulfillment_status: "delivered",
+    });
+    // Si el pago ya fue actualizado por separado, no se pierde.
+    expect(domainToDbStatus("confirmado", "paid")).toEqual({
+      payment_status: "paid",
+      fulfillment_status: "processing",
+    });
+    expect(domainToDbStatus("enviado", "paid")).toEqual({
+      payment_status: "paid",
+      fulfillment_status: "shipped",
+    });
+    expect(domainToDbStatus("entregado", "paid")).toEqual({
       payment_status: "paid",
       fulfillment_status: "delivered",
     });

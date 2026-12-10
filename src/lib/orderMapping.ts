@@ -10,9 +10,9 @@
  * Reglas de estado (ciclo de vida del negocio → columnas de la DB):
  *
  *   no-concretado → pending   + awaiting_payment
- *   confirmado    → paid      + processing
- *   enviado       → paid      + shipped
- *   entregado     → paid      + delivered
+ *   confirmado    → (pago sin cambios; pago se actualiza por separado) + processing
+ *   enviado       → (pago sin cambios) + shipped
+ *   entregado     → (pago sin cambios) + delivered
  *   cancelado     → (paid→refunded | resto→expired) + cancelled
  *
  * La inversión (DB → dominio) prioriza fulfillment_status, que es el eje
@@ -120,11 +120,25 @@ export function domainToDbStatus(
     case "no-concretado":
       return { payment_status: "pending", fulfillment_status: "awaiting_payment" };
     case "confirmado":
-      return { payment_status: "paid", fulfillment_status: "processing" };
+      // `confirmado` es preparación, NO pago. Si `payment_status` no se pasa
+      // explícitamente, conservar el estado actual; la acción separada
+      // `payment.status="paid"` es quien marca el pedido como pagado.
+      return {
+        payment_status: currentPayment ?? "pending",
+        fulfillment_status: "processing",
+      };
     case "enviado":
-      return { payment_status: "paid", fulfillment_status: "shipped" };
+      // Envío no implica cobro. `payment_status` se actualiza por separado.
+      return {
+        payment_status: currentPayment ?? "pending",
+        fulfillment_status: "shipped",
+      };
     case "entregado":
-      return { payment_status: "paid", fulfillment_status: "delivered" };
+      // Entrega no implica pago. Sólo cambia `fulfillment_status`.
+      return {
+        payment_status: currentPayment ?? "pending",
+        fulfillment_status: "delivered",
+      };
     case "cancelado": {
       const paid =
         currentPayment === "paid" ||

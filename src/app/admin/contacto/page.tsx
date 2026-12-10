@@ -1,36 +1,57 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { siteConfig } from "@/config/site";
 import { useToast } from "@/context/ToastContext";
 import ImageField from "@/components/ui/ImageField";
 
+const DEFAULT_CONTENT = {
+  heroTitle: "Hablemos",
+  heroSubtitle: "Estamos para ayudarte. Escribinos por cualquiera de estos canales.",
+  heroImage: "https://images.unsplash.com/photo-1592945403244-b3fbafd7f539?w=1920&q=80",
+  whatsapp: siteConfig.whatsapp.number as string,
+  instagram: siteConfig.instagram.username as string,
+  email: "info@aventus.com",
+  phone: (siteConfig.store.phone as string) || "",
+  address: siteConfig.store.address as string,
+  mapsUrl: siteConfig.store.mapsUrl as string,
+};
+
 export default function AdminContactoPage() {
   const { showToast } = useToast();
-  const [content, setContent] = useState<{
-    heroTitle: string;
-    heroSubtitle: string;
-    heroImage: string;
-    whatsapp: string;
-    instagram: string;
-    email: string;
-    phone: string;
-    address: string;
-    mapsUrl: string;
-  }>({
-    heroTitle: "Hablemos",
-    heroSubtitle: "Estamos para ayudarte. Escribinos por cualquiera de estos canales.",
-    heroImage: "https://images.unsplash.com/photo-1592945403244-b3fbafd7f539?w=1920&q=80",
-    whatsapp: siteConfig.whatsapp.number as string,
-    instagram: siteConfig.instagram.username as string,
-    email: "info@aventus.com",
-    phone: siteConfig.store.phone as string,
-    address: siteConfig.store.address as string,
-    mapsUrl: siteConfig.store.mapsUrl as string,
-  });
+  const [content, setContent] = useState(DEFAULT_CONTENT);
+  const [saving, setSaving] = useState(false);
 
-  const handleSave = () => {
-    showToast("Contenido de Contacto actualizado correctamente");
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/page-content/contacto")
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled) return;
+        if (data?.ok && data.value && typeof data.value === "object") {
+          setContent({ ...DEFAULT_CONTENT, ...(data.value as object) });
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const res = await fetch("/api/page-content/contacto", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: content }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.message || "No se pudo guardar.");
+      showToast("Contenido de Contacto actualizado correctamente", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "No se pudo guardar.", "error");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -146,9 +167,10 @@ export default function AdminContactoPage() {
 
         <button
           onClick={handleSave}
-          className="px-6 py-3 bg-gold-600 text-white font-medium rounded-lg hover:bg-gold-700 transition-colors"
+          disabled={saving}
+          className="px-6 py-3 bg-gold-600 text-white font-medium rounded-lg hover:bg-gold-700 disabled:opacity-50 transition-colors"
         >
-          Guardar cambios
+          {saving ? "Guardando..." : "Guardar cambios"}
         </button>
       </div>
     </div>

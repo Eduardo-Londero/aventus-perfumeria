@@ -13,6 +13,8 @@ import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import type { Product } from "@/types";
 import type { Order } from "@/types";
+import { isValidPhone, PHONE_FORMAT_MESSAGE, normalizePhoneForStorage } from "@/lib/validation";
+import { useAuth } from "@/context/AuthContext";
 
 const PAYMENT_LABELS: Record<string, string> = {
   pending: "Pendiente",
@@ -67,6 +69,8 @@ interface OrderItemDraft {
 
 export default function AdminPedidosPage() {
   const { showToast } = useToast();
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
   const { confirm, dialog } = useConfirm();
   const [products, setProducts] = useState<Product[]>([]);
   useCatalogSync(() => setProducts(dbProducts.getAll()));
@@ -218,6 +222,10 @@ export default function AdminPedidosPage() {
       showToast("Completá nombre, apellido y teléfono", "error");
       return;
     }
+    if (!isValidPhone(custPhone)) {
+      showToast(PHONE_FORMAT_MESSAGE, "error");
+      return;
+    }
     if (items.length === 0) {
       showToast("Agregá al menos un producto", "error");
       return;
@@ -228,7 +236,7 @@ export default function AdminPedidosPage() {
         customer: {
           name: custName,
           lastName: custLast,
-          phone: custPhone,
+          phone: normalizePhoneForStorage(custPhone),
           email: custEmail,
           address: custAddress,
           city: custCity,
@@ -562,7 +570,7 @@ export default function AdminPedidosPage() {
                 <Button size="sm" onClick={() => patchOrder(selected.id, { payment: { status: "paid", amountPaid: selected.total } }, "Pago confirmado")}>
                   Confirmar pago
                 </Button>
-                {selected.paymentTransactionRef && selected.paymentStatus === "paid" && (
+                {isAdmin && selected.paymentTransactionRef && selected.paymentStatus === "paid" && (
                   <Button
                     size="sm"
                     variant="secondary"
@@ -618,15 +626,29 @@ export default function AdminPedidosPage() {
                 <div><span className="text-gray-500">Transporte:</span> {selected.shippingCarrier || "-"}</div>
                 <div><span className="text-gray-500">Tracking:</span> {selected.shippingTrackingCode || "-"}</div>
                 <div><span className="text-gray-500">Despachado:</span> {selected.shippingDispatchedAt ? new Date(selected.shippingDispatchedAt).toLocaleString("es-AR") : "-"}</div>
+                {selected.shippingTrackingCode && (
+                  <div className="col-span-2">
+                    <Button size="sm" variant="secondary" onClick={() => copy(selected.shippingTrackingCode || "", "Tracking")}>
+                      Copiar tracking
+                    </Button>
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap gap-2 mb-2">
                 <Button size="sm" variant="secondary" onClick={() => setPromptModal({ field: "carrier", title: "Empresa de transporte", value: selected.shippingCarrier || "" })}>
                   Transporte
                 </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => patchOrder(selected.id, { shipping: { carrier: "Vía Cargo" } }, "Transporte Vía Cargo guardado")}
+                >
+                  Vía Cargo
+                </Button>
                 <Button size="sm" variant="secondary" onClick={() => setPromptModal({ field: "trackingCode", title: "Código de seguimiento", value: selected.shippingTrackingCode || "" })}>
                   Tracking
                 </Button>
-                {selected.shippingTrackingCode && (
+                {selected.shippingTrackingCode && selected.shippingCarrier === "Andreani" && (
                   <Button
                     size="sm"
                     variant="secondary"
@@ -668,7 +690,7 @@ export default function AdminPedidosPage() {
                     Descargar rótulo
                   </Button>
                 )}
-                {!selected.shippingTrackingCode && selected.shippingCarrier !== "Andreani" && (
+                {!selected.shippingTrackingCode && (!selected.shippingCarrier || selected.shippingCarrier === "Andreani") && (
                   <Button
                     size="sm"
                     variant="secondary"

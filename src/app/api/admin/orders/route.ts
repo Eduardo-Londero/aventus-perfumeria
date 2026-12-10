@@ -8,7 +8,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   errorResponse,
-  requireAdmin,
+  requireStaff,
   requireSupabaseBackend,
 } from "@/lib/server/adminGuard";
 import {
@@ -19,14 +19,38 @@ import {
   type ManualOrderInput,
 } from "@/lib/server/ordersService";
 import type { PaymentMethod } from "@/types/domain";
+import { recordAudit, requestIp } from "@/lib/server/auditService";
 
 export const dynamic = "force-dynamic";
+
+/** Redacta datos internos de costo/margen para empleados. */
+export function sanitizeOrderForEmployee<T>(order: T): T {
+  if (!order || typeof order !== "object") return order;
+  const clone = { ...(order as Record<string, unknown>) };
+  for (const key of [
+    "cost",
+    "costCents",
+    "cost_cents",
+    "margin",
+    "profit",
+    "grossProfit",
+    "marginPct",
+  ]) {
+    delete clone[key];
+  }
+  if (Array.isArray(clone.items)) {
+    clone.items = clone.items.map((item) =>
+      sanitizeOrderForEmployee(item as Record<string, unknown>)
+    );
+  }
+  return clone as T;
+}
 
 export async function GET(req: NextRequest) {
   const backend = requireSupabaseBackend();
   if (backend) return backend;
 
-  const guard = await requireAdmin(req);
+  const guard = await requireStaff(req);
   if (guard instanceof NextResponse) return guard;
 
   const url = new URL(req.url);
@@ -60,7 +84,11 @@ export async function GET(req: NextRequest) {
     };
 
     const result = await fetchOrders(filters);
-    return NextResponse.json({ ok: true, orders: result.orders, total: result.total });
+    const orders =
+      guard.role === "employee"
+        ? result.orders.map((order) => sanitizeOrderForEmployee(order))
+        : result.orders;
+    return NextResponse.json({ ok: true, orders, total: result.total });
   } catch (error) {
     return errorResponse(error);
   }
@@ -70,7 +98,7 @@ export async function POST(req: NextRequest) {
   const backend = requireSupabaseBackend();
   if (backend) return backend;
 
-  const guard = await requireAdmin(req);
+  const guard = await requireStaff(req);
   if (guard instanceof NextResponse) return guard;
 
   let body: unknown;
@@ -88,7 +116,23 @@ export async function POST(req: NextRequest) {
 
   try {
     const order = await createManualOrder(body as ManualOrderInput, adminId);
-    return NextResponse.json({ ok: true, order }, { status: 201 });
+    await recordAudit({
+      actor: { id: guard.sub, name: guard.name || guard.sub, role: guard.role },
+      action: "order_create",
+      entity: "orders",
+      entity_id: order.id,
+      module: "pedidos",
+      description: `Creó pedido ${order.id}`,
+      before_data: null,
+      after_data: order,
+      order_number: order.id,
+      ip: requestIp(req),
+      user_agent: req.headers.get("user-agent"),
+    });
+    return NextResponse.json(
+      { ok: true, order: guard.role === "employee" ? sanitizeOrderForEmployee(order) : order },
+      { status: 201 }
+    );
   } catch (error) {
     return errorResponse(error);
   }

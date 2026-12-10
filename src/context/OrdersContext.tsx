@@ -19,6 +19,7 @@ import {
 } from "@/lib/ordersRemote";
 import { useAuth } from "./AuthContext";
 import { useToast } from "./ToastContext";
+import { isValidPhone, PHONE_FORMAT_MESSAGE, PHONE_REQUIRED_MESSAGE } from "@/lib/validation";
 
 interface OrdersContextType {
   orders: Order[];
@@ -134,6 +135,9 @@ export function OrdersProvider({ children }: { children: ReactNode }) {
         postalCode?: string;
       };
     }): Promise<Order> => {
+      if (!data.customer.phone?.trim()) throw new Error(PHONE_REQUIRED_MESSAGE);
+      if (!isValidPhone(data.customer.phone)) throw new Error(PHONE_FORMAT_MESSAGE);
+
       // ---------------------------------------------------------------
       // Backend remoto: el pedido lo crea la RPC en el servidor
       // (precios, stock y dueño los decide él). Lanza Error con mensaje

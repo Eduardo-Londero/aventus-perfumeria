@@ -495,7 +495,7 @@ export default function AdminDashboard() {
     loadActivity();
   }, [loadActivity]);
 
-  // Rentabilidad: depende de su propio período.
+  // Margen de ganancia: depende de su propio período.
   const loadProfitability = useCallback(async () => {
     setProfitabilityLoading(true);
     try {
@@ -504,7 +504,7 @@ export default function AdminDashboard() {
       );
       if (data.ok) setProfitability(data);
     } catch {
-      showToast("No se pudo cargar la rentabilidad", "error");
+      showToast("No se pudo cargar la margen de ganancia", "error");
     } finally {
       setProfitabilityLoading(false);
     }
@@ -830,7 +830,7 @@ export default function AdminDashboard() {
 
     if (profitability && profitability.hasCostData) {
       tables.push({
-        title: "Rentabilidad (productos, sin envío)",
+        title: "Margen de ganancia (productos, sin envío)",
         note: `${profitabilityRange.label} · ${profitability.coveragePct.toFixed(0)}% de pedidos válidos con costo completo`,
         headers: ["Concepto", "Importe (ARS)"],
         rows: [
@@ -1437,10 +1437,10 @@ export default function AdminDashboard() {
         )}
       </div>
 
-      {/* Rentabilidad */}
+      {/* Margen de ganancia */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4">
-          <h3 className="text-lg font-semibold text-gray-900">Rentabilidad</h3>
+          <h3 className="text-lg font-semibold text-gray-900">Margen de ganancia</h3>
           <div className="flex items-center gap-2 text-xs">
             <select className="px-2 py-1 border border-gray-300 rounded" value={profitabilityPeriod} onChange={(e) => setProfitabilityPeriod(e.target.value as "month" | "year")}>
               <option value="month">Mes</option>
@@ -1459,7 +1459,7 @@ export default function AdminDashboard() {
         {profitabilityLoading ? (
           <p className="text-sm text-gray-500">Cargando...</p>
         ) : !profitability ? (
-          <p className="text-sm text-gray-500">No se pudo cargar la rentabilidad.</p>
+          <p className="text-sm text-gray-500">No se pudo cargar la margen de ganancia.</p>
         ) : !profitability.hasCostData ? (
           <p className="text-sm text-gray-500">
             No hay pedidos válidos del período con costo de adquisición completo.
@@ -1495,7 +1495,7 @@ export default function AdminDashboard() {
             </div>
             {profitability.incomplete && (
               <p className="text-xs text-amber-700 mb-2">
-                ⚠ Rentabilidad incompleta: {profitability.ordersWithoutCost} pedido(s) válido(s)
+                ⚠ Margen de ganancia incompleto: {profitability.ordersWithoutCost} pedido(s) válido(s)
                 sin costo histórico completo ({profitability.unitsCostUnknown} unidad(es) con costo
                 desconocido). No se asume costo 0; se excluyen de ventas y costo.
               </p>

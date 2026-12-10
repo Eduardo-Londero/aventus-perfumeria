@@ -14,10 +14,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   errorResponse,
-  requireAdmin,
+  requireStaff,
   requireSupabaseBackend,
 } from "@/lib/server/adminGuard";
 import { deleteEntity, updateEntity } from "@/lib/server/catalogWriteService";
+import { getSupabaseAdmin } from "@/lib/server/supabaseAdmin";
 import {
   CATALOG_ENTITIES,
   isCatalogEntity,
@@ -28,6 +29,7 @@ import {
   InvalidEntityError,
   ValidationError,
 } from "@/lib/server/apiError";
+import { recordAudit, requestIp } from "@/lib/server/auditService";
 
 export const dynamic = "force-dynamic";
 
@@ -38,11 +40,19 @@ interface EntityContext {
 async function resolveTarget(
   req: NextRequest,
   ctx: EntityContext
-): Promise<{ entity: CatalogEntity; id: string } | NextResponse> {
+): Promise<
+  | {
+      entity: CatalogEntity;
+      id: string;
+      role: "admin" | "employee";
+      actor: { id: string; name: string; role: "admin" | "employee" };
+    }
+  | NextResponse
+> {
   const backend = requireSupabaseBackend();
   if (backend) return backend;
 
-  const guard = await requireAdmin(req);
+  const guard = await requireStaff(req);
   if (guard instanceof NextResponse) return guard;
 
   const { entity, id } = await ctx.params;
@@ -59,13 +69,22 @@ async function resolveTarget(
   if (id.length > 64) {
     return errorResponse(new ValidationError("El ID del registro es demasiado largo."));
   }
-  return { entity, id };
+  return {
+    entity,
+    id,
+    role: guard.role,
+    actor: {
+      id: guard.sub,
+      name: guard.name || guard.sub,
+      role: guard.role,
+    },
+  };
 }
 
 export async function PATCH(req: NextRequest, ctx: EntityContext) {
   const target = await resolveTarget(req, ctx);
   if (target instanceof NextResponse) return target;
-  const { entity, id } = target;
+  const { entity, id, role, actor } = target;
 
   let body: unknown;
   try {
@@ -75,7 +94,34 @@ export async function PATCH(req: NextRequest, ctx: EntityContext) {
   }
 
   try {
-    const updated = await updateEntity(entity, id, body);
+    const admin = getSupabaseAdmin();
+    const { data: beforeData } = await admin
+      .from(entity)
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+
+    const updated = await updateEntity(entity, id, body, role);
+
+    const { data: afterData } = await admin
+      .from(entity)
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+
+    await recordAudit({
+      actor,
+      action: `${entity}_update`,
+      entity,
+      entity_id: id,
+      module: entity,
+      description: `Editó registro ${id} en ${entity}`,
+      before_data: beforeData ?? body,
+      after_data: afterData ?? body,
+      ip: requestIp(req),
+      user_agent: req.headers.get("user-agent"),
+    });
+
     return NextResponse.json({
       ok: true,
       action: "update",
@@ -90,10 +136,31 @@ export async function PATCH(req: NextRequest, ctx: EntityContext) {
 export async function DELETE(req: NextRequest, ctx: EntityContext) {
   const target = await resolveTarget(req, ctx);
   if (target instanceof NextResponse) return target;
-  const { entity, id } = target;
+  const { entity, id, actor } = target;
 
   try {
+    const admin = getSupabaseAdmin();
+    const { data: beforeData } = await admin
+      .from(entity)
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+
     const removed = await deleteEntity(entity, id);
+
+    await recordAudit({
+      actor,
+      action: `${entity}_delete`,
+      entity,
+      entity_id: id,
+      module: entity,
+      description: `Eliminó registro ${id} en ${entity}`,
+      before_data: beforeData ?? null,
+      after_data: null,
+      ip: requestIp(req),
+      user_agent: req.headers.get("user-agent"),
+    });
+
     return NextResponse.json({
       ok: true,
       action: "delete",

@@ -1,23 +1,54 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useToast } from "@/context/ToastContext";
 import ImageField from "@/components/ui/ImageField";
 
+const DEFAULT_CONTENT = {
+  heroTitle: "Sobre Aventus",
+  heroSubtitle: "Fragancias que te representan",
+  heroImage: "https://images.unsplash.com/photo-1541643600914-78b084683601?w=1920&q=80",
+  historyTitle: "Nuestra historia",
+  historyContent: "Aventus Perfumería nació de la pasión por las fragancias y el deseo de acercar a cada persona el perfume perfecto. Creemos que un aroma es más que un accesorio: es una declaración de identidad, un recuerdo, una firma personal.",
+  historyImage: "https://images.unsplash.com/photo-1594035910387-fea47794261f?w=800&q=80",
+  proposalTitle: "Nuestra propuesta",
+};
+
 export default function AdminNosotrosPage() {
   const { showToast } = useToast();
-  const [content, setContent] = useState({
-    heroTitle: "Sobre Aventus",
-    heroSubtitle: "Fragancias que te representan",
-    heroImage: "https://images.unsplash.com/photo-1541643600914-78b084683601?w=1920&q=80",
-    historyTitle: "Nuestra historia",
-    historyContent: "Aventus Perfumería nació de la pasión por las fragancias y el deseo de acercar a cada persona el perfume perfecto. Creemos que un aroma es más que un accesorio: es una declaración de identidad, un recuerdo, una firma personal.",
-    historyImage: "https://images.unsplash.com/photo-1594035910387-fea47794261f?w=800&q=80",
-    proposalTitle: "Nuestra propuesta",
-  });
+  const [content, setContent] = useState(DEFAULT_CONTENT);
+  const [saving, setSaving] = useState(false);
 
-  const handleSave = () => {
-    showToast("Contenido de Nosotros actualizado correctamente");
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/page-content/nosotros")
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled) return;
+        if (data?.ok && data.value && typeof data.value === "object") {
+          setContent({ ...DEFAULT_CONTENT, ...(data.value as object) });
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const res = await fetch("/api/page-content/nosotros", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: content }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.message || "No se pudo guardar.");
+      showToast("Contenido de Nosotros actualizado correctamente", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "No se pudo guardar.", "error");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -112,9 +143,10 @@ export default function AdminNosotrosPage() {
 
         <button
           onClick={handleSave}
-          className="px-6 py-3 bg-gold-600 text-white font-medium rounded-lg hover:bg-gold-700 transition-colors"
+          disabled={saving}
+          className="px-6 py-3 bg-gold-600 text-white font-medium rounded-lg hover:bg-gold-700 disabled:opacity-50 transition-colors"
         >
-          Guardar cambios
+          {saving ? "Guardando..." : "Guardar cambios"}
         </button>
       </div>
     </div>

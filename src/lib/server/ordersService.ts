@@ -12,6 +12,8 @@
 
 import { getSupabaseAdmin } from "@/lib/server/supabaseAdmin";
 import { mapOrderRow, centsToPesos, pesosToCents } from "@/lib/orderMapping";
+import { ValidationError } from "@/lib/server/apiError";
+import { isValidPhone, normalizePhoneForStorage } from "@/lib/validation";
 import { sendEmail } from "@/lib/server/emailService";
 import { orderReceivedEmail, orderShippedEmail, orderCancelledEmail } from "@/lib/server/emailTemplates";
 import type { Order, OrderStatus } from "@/types";
@@ -135,6 +137,20 @@ export async function createManualOrder(
   input: ManualOrderInput,
   actor: string
 ): Promise<Order> {
+  if (!input.customer?.name?.trim() || !input.customer?.lastName?.trim()) {
+    throw new ValidationError("Nombre y apellido del cliente son obligatorios.");
+  }
+  const customerPhoneRaw = input.customer?.phone ?? "";
+  if (!customerPhoneRaw.trim()) {
+    throw new ValidationError("El teléfono del cliente es obligatorio.");
+  }
+  if (!isValidPhone(customerPhoneRaw)) {
+    throw new ValidationError(
+      "El teléfono no es válido. Usá entre 6 y 20 dígitos; podés incluir +, espacios, guiones o paréntesis."
+    );
+  }
+  const customerPhone = normalizePhoneForStorage(customerPhoneRaw);
+
   const admin = getSupabaseAdmin();
 
   // 1. Validar y snapshotear productos
@@ -175,6 +191,8 @@ export async function createManualOrder(
       quantity: qty,
       unit_price_cents: unitPrice,
       line_total_cents: lineTotal,
+      // Snapshot histórico del costo al momento de la venta (centavos).
+      cost_cents: p.cost_cents ?? null,
     });
   }
 
@@ -214,10 +232,10 @@ export async function createManualOrder(
     ship_province: input.customer.province ?? null,
     ship_postal_code: input.customer.postalCode ?? null,
     ship_recipient_name: customerName,
-    ship_recipient_phone: input.customer.phone,
+    ship_recipient_phone: customerPhone,
     customer_name: customerName,
     customer_email: input.customer.email ?? null,
-    customer_phone: input.customer.phone,
+    customer_phone: customerPhone,
     internal_notes: input.internalNotes ?? null,
     customer_notes: input.customerNotes ?? null,
     whatsapp_reference: input.whatsappReference ?? null,
@@ -368,9 +386,21 @@ export async function updateOrder(
       activity.push({ event_type: "customer_updated", field: "name", old_value: current.customer_name, new_value: fullName });
     }
     if (c.phone !== undefined && c.phone !== current.customer_phone) {
-      patch.customer_phone = c.phone;
-      patch.ship_recipient_phone = c.phone;
-      activity.push({ event_type: "customer_updated", field: "phone", old_value: current.customer_phone, new_value: c.phone });
+      const phoneValue = c.phone ?? "";
+      if (!phoneValue.trim() || !isValidPhone(phoneValue)) {
+        throw new ValidationError(
+          "El teléfono es obligatorio y debe ser válido (entre 6 y 20 dígitos)."
+        );
+      }
+      const normalizedPhone = normalizePhoneForStorage(phoneValue);
+      patch.customer_phone = normalizedPhone;
+      patch.ship_recipient_phone = normalizedPhone;
+      activity.push({
+        event_type: "customer_updated",
+        field: "phone",
+        old_value: current.customer_phone,
+        new_value: normalizedPhone,
+      });
     }
     if (c.email !== undefined && c.email !== current.customer_email) {
       patch.customer_email = c.email;
@@ -583,6 +613,19 @@ export async function updateOrder(
 
   // Items (reemplazar todos)
   if (input.items && input.items.length > 0) {
+    // Conservar snapshot histórico de costo para productos que ya estaban en
+    // el pedido; productos nuevos toman el costo vigente al editar.
+    const { data: previousItems } = await admin
+      .from("order_items")
+      .select("product_id, cost_cents")
+      .eq("order_id", orderId);
+    const previousCosts = new Map<string, number | null>(
+      (previousItems ?? []).map((it: { product_id: string; cost_cents: number | null }) => [
+        it.product_id,
+        it.cost_cents ?? null,
+      ])
+    );
+
     // liberar stock de los items actuales (si no liberado)
     if (!current.stock_released) {
       const { data: oldItems } = await admin.from("order_items").select("product_id, quantity").eq("order_id", orderId);
@@ -603,7 +646,7 @@ export async function updateOrder(
     const productIds = input.items.map((i) => i.productId);
     const { data: products, error: pErr } = await admin
       .from("products")
-      .select("id, name, brand_id, images, size, price_cents, stock, sold_count, is_active")
+      .select("id, name, brand_id, images, size, price_cents, cost_cents, stock, sold_count, is_active")
       .in("id", productIds);
     if (pErr) throw new Error(`No se pudieron leer los productos: ${pErr.message}`);
     const byId = new Map((products ?? []).map((p: any) => [p.id, p]));
@@ -625,6 +668,7 @@ export async function updateOrder(
         quantity: qty,
         unit_price_cents: unitPrice,
         line_total_cents: unitPrice * qty,
+        cost_cents: previousCosts.get(p.id) ?? p.cost_cents ?? null,
       });
       newSubtotal += unitPrice * qty;
     }

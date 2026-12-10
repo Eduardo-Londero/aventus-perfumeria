@@ -12,7 +12,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   errorResponse,
-  requireAdmin,
+  requireStaff,
   requireSupabaseBackend,
 } from "@/lib/server/adminGuard";
 import { createEntity } from "@/lib/server/catalogWriteService";
@@ -25,6 +25,7 @@ import {
   isCollectionEntity,
 } from "@/lib/catalogEntities";
 import { InvalidBodyError, InvalidEntityError } from "@/lib/server/apiError";
+import { recordAudit, requestIp } from "@/lib/server/auditService";
 
 export const dynamic = "force-dynamic";
 
@@ -36,7 +37,7 @@ export async function POST(req: NextRequest, ctx: EntityContext) {
   const backend = requireSupabaseBackend();
   if (backend) return backend;
 
-  const guard = await requireAdmin(req);
+  const guard = await requireStaff(req);
   if (guard instanceof NextResponse) return guard;
 
   const { entity } = await ctx.params;
@@ -56,7 +57,19 @@ export async function POST(req: NextRequest, ctx: EntityContext) {
   }
 
   try {
-    const created = await createEntity(entity, body);
+    const created = await createEntity(entity, body, guard.role);
+    await recordAudit({
+      actor: { id: guard.sub, name: guard.name || guard.sub, role: guard.role },
+      action: `${entity}_create`,
+      entity,
+      entity_id: created.id,
+      module: entity,
+      description: `Creó registro en ${entity}`,
+      before_data: null,
+      after_data: body,
+      ip: requestIp(req),
+      user_agent: req.headers.get("user-agent"),
+    });
     return NextResponse.json(
       { ok: true, action: "create", entity, id: created.id },
       { status: 201 }
@@ -77,7 +90,7 @@ export async function PUT(req: NextRequest, ctx: EntityContext) {
   const backend = requireSupabaseBackend();
   if (backend) return backend;
 
-  const guard = await requireAdmin(req);
+  const guard = await requireStaff(req);
   if (guard instanceof NextResponse) return guard;
 
   const { entity } = await ctx.params;
@@ -102,6 +115,18 @@ export async function PUT(req: NextRequest, ctx: EntityContext) {
       entity === "home_sections"
         ? await replaceHomeSections(body)
         : await replaceBanners(body);
+    await recordAudit({
+      actor: { id: guard.sub, name: guard.name || guard.sub, role: guard.role },
+      action: `${entity}_replace`,
+      entity,
+      entity_id: null,
+      module: entity,
+      description: `Reemplazó colección ${entity}`,
+      before_data: null,
+      after_data: body,
+      ip: requestIp(req),
+      user_agent: req.headers.get("user-agent"),
+    });
     return NextResponse.json({
       ok: true,
       action: "replace",

@@ -1,16 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminSession, ADMIN_SESSION_COOKIE } from "@/lib/session";
+import { requireAdmin } from "@/lib/server/adminGuard";
 import { hasEmailConfig } from "@/lib/server/emailService";
 import { hasMercadoPagoConfig, hasWebhookSecret } from "@/lib/mercadopago";
 import { hasAndreaniConfig } from "@/lib/shipping/config";
 import { hasSupabasePublicConfig } from "@/lib/supabaseClient";
 
 export async function GET(req: NextRequest) {
-  const token = req.cookies.get(ADMIN_SESSION_COOKIE)?.value;
-  const session = await verifyAdminSession(token);
-  if (!session) {
-    return NextResponse.json({ ok: false, message: "No autorizado." }, { status: 401 });
-  }
+  const guard = await requireAdmin(req);
+  if (guard instanceof NextResponse) return guard;
 
   const integrations = [
     {

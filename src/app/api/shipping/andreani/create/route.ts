@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminSession, ADMIN_SESSION_COOKIE } from "@/lib/session";
+import { requireStaff } from "@/lib/server/adminGuard";
 import { getSupabaseAdmin } from "@/lib/server/supabaseAdmin";
 import { andreaniProvider, splitStreetNumber, toAndreaniRegion } from "@/lib/shipping/andreani";
 import { getAndreaniConfig } from "@/lib/shipping/config";
@@ -8,11 +8,8 @@ import { getAndreaniConfig } from "@/lib/shipping/config";
 const IVA_RATE = 0.21;
 
 export async function POST(req: NextRequest) {
-  const token = req.cookies.get(ADMIN_SESSION_COOKIE)?.value;
-  const session = await verifyAdminSession(token);
-  if (!session) {
-    return NextResponse.json({ ok: false, message: "No autorizado." }, { status: 401 });
-  }
+  const guard = await requireStaff(req);
+  if (guard instanceof NextResponse) return guard;
 
   let body: any;
   try {
@@ -160,7 +157,7 @@ export async function POST(req: NextRequest) {
 
   await admin.from("order_activity_log").insert({
     order_id: order.id,
-    actor: session.sub || "admin",
+    actor: guard.sub || "admin",
     event_type: "shipping_created",
     field: "shipping_tracking_code",
     new_value: result.trackingCode ?? null,

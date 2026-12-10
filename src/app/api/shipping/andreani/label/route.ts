@@ -1,13 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminSession, ADMIN_SESSION_COOKIE } from "@/lib/session";
+import { requireStaff } from "@/lib/server/adminGuard";
 import { andreaniProvider } from "@/lib/shipping/andreani";
 
 export async function POST(req: NextRequest) {
-  const token = req.cookies.get(ADMIN_SESSION_COOKIE)?.value;
-  const session = await verifyAdminSession(token);
-  if (!session) {
-    return NextResponse.json({ ok: false, message: "No autorizado." }, { status: 401 });
-  }
+  const guard = await requireStaff(req);
+  if (guard instanceof NextResponse) return guard;
 
   let body: any;
   try {

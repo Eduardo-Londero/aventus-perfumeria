@@ -16,6 +16,12 @@ import { dbProducts, onBackendReady } from "@/lib/db";
 import { hasSupabasePublicConfig, getSupabase } from "@/lib/supabaseClient";
 import { listAddresses, type Address } from "@/lib/addresses";
 import type { ShippingQuote } from "@/lib/shipping";
+import {
+  isValidPhone,
+  PHONE_FORMAT_MESSAGE,
+  PHONE_REQUIRED_MESSAGE,
+  normalizePhoneForStorage,
+} from "@/lib/validation";
 
 
 import type { Product } from "@/types";
@@ -235,7 +241,11 @@ export default function CheckoutPage() {
 
     if (!form.name.trim()) newErrors.name = "Nombre es requerido";
     if (!form.lastName.trim()) newErrors.lastName = "Apellido es requerido";
-    if (!form.phone.trim()) newErrors.phone = "Teléfono es requerido";
+    if (!form.phone.trim()) {
+    newErrors.phone = PHONE_REQUIRED_MESSAGE;
+  } else if (!isValidPhone(form.phone)) {
+    newErrors.phone = PHONE_FORMAT_MESSAGE;
+  }
     if (!form.email.trim()) {
       newErrors.email = "Email es requerido";
     } else if (!/\S+@\S+\.\S+/.test(form.email)) {
@@ -321,7 +331,7 @@ export default function CheckoutPage() {
         customer: {
           name: form.name,
           lastName: form.lastName,
-          phone: form.phone,
+          phone: normalizePhoneForStorage(form.phone),
           email: form.email,
           address: form.address,
           city: form.city,
@@ -390,7 +400,7 @@ export default function CheckoutPage() {
     const whatsappMessage = `Hola, quiero realizar el pedido ${order.id}.
 
 Cliente: ${form.name} ${form.lastName}
-Teléfono: ${form.phone}
+Teléfono: ${normalizePhoneForStorage(form.phone)}
 Email: ${form.email}
 
 ${itemsMessage}

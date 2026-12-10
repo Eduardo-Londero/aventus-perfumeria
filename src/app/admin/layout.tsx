@@ -66,6 +66,31 @@ const sidebarLinks = [
     label: "Configuración",
     icon: "M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z M15 12a3 3 0 11-6 0 3 3 0 016 0z",
   },
+  {
+    href: "/admin/auditoria",
+    label: "Auditoría",
+    icon: "M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z",
+    adminOnly: true,
+  },
+  {
+    href: "/admin/recursos",
+    label: "Recursos",
+    icon: "M4 7h16M4 12h16M4 17h16M4 7v10a1 1 0 001 1h14a1 1 0 001-1V7M8 7V5a1 1 0 011-1h6a1 1 0 011 1v2",
+    adminOnly: true,
+  },
+  {
+    href: "/admin/empleados",
+    label: "Empleados",
+    icon: "M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z",
+    adminOnly: true,
+  },
+];
+
+const ADMIN_ONLY_LINKS = [
+  "/admin/empleados",
+  "/admin/auditoria",
+  "/admin/recursos",
+  "/admin/configuracion",
 ];
 
 export default function AdminLayout({
@@ -78,14 +103,33 @@ export default function AdminLayout({
   const { user, isAuthenticated, isLoading, logout } = useAuth();
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
-  // Protect admin route
-  useEffect(() => {
-    if (!isLoading && (!isAuthenticated || user?.role !== "admin")) {
-      router.push("/login");
-    }
-  }, [isAuthenticated, isLoading, user, router]);
+  const isAdmin = user?.role === "admin";
+  const isEmployee = user?.role === "employee";
+  const isStaff = isAdmin || isEmployee;
 
-  if (isLoading || !isAuthenticated || user?.role !== "admin") {
+  // Protección: admin tiene acceso total; empleado acceso a pantallas operativas.
+  useEffect(() => {
+    if (isLoading || !isAuthenticated || !isStaff) {
+      if (!isLoading) router.push("/login");
+      return;
+    }
+
+    if (!isAdmin) {
+      if (pathname === "/admin" || pathname === "/admin/") {
+        router.push("/admin/pedidos");
+        return;
+      }
+      if (
+        ADMIN_ONLY_LINKS.some(
+          (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+        )
+      ) {
+        router.push("/admin/pedidos");
+      }
+    }
+  }, [isAdmin, isAuthenticated, isEmployee, isLoading, isStaff, pathname, router]);
+
+  if (isLoading || !isAuthenticated || !isStaff) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
         <div className="text-center">
@@ -173,7 +217,7 @@ function SidebarContent({
   onClose,
 }: {
   pathname: string;
-  user: { name: string; lastName: string; email: string };
+  user: { name: string; lastName: string; email: string; role: string };
   onLogout: () => void;
   onClose?: () => void;
 }) {
@@ -213,7 +257,14 @@ function SidebarContent({
 
       {/* Navigation */}
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        {sidebarLinks.map((link) => {
+        {sidebarLinks
+          .filter((link) => {
+            if (user.role === "admin") return true;
+            if (link.href === "/admin") return false;
+            if ((link as { adminOnly?: boolean }).adminOnly) return false;
+            return !ADMIN_ONLY_LINKS.includes(link.href);
+          })
+          .map((link) => {
           const isActive =
             link.href === "/admin"
               ? pathname === "/admin"

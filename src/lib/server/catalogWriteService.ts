@@ -400,6 +400,24 @@ export function productCategoryIds(value: unknown): string[] {
 
 type Admin = ReturnType<typeof getSupabaseAdmin>;
 
+export type StaffRole = "admin" | "employee";
+
+/**
+ * Defensa server-side contra escritura de costos por empleado. El saneo de
+ * `productToRow` no debe llegar siquiera a parsear `cost` enviado maliciosamente.
+ */
+function stripEmployeeCost(
+  value: unknown,
+  staffRole: StaffRole
+): unknown {
+  if (staffRole !== "employee") return value;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const clone = { ...(value as Record<string, unknown>) };
+  delete clone.cost;
+  delete clone.cost_cents;
+  return clone;
+}
+
 function entityLabel(entity: CatalogEntity): string {
   return CATALOG_ENTITY_NOUN[entity];
 }
@@ -462,12 +480,15 @@ async function assertProductReferences(
 /** POST /api/data/{entity} */
 export async function createEntity(
   entity: CatalogEntity,
-  body: unknown
+  body: unknown,
+  staffRole: StaffRole = "admin"
 ): Promise<{ id: string }> {
   // Validar ANTES de tocar la configuración/la base: un payload inválido es
   // un 400, no un 503 ni una consulta fallida.
   if (entity === "products") {
-    const row = productToRow(body);
+    const safeBody =
+      staffRole === "employee" ? stripEmployeeCost(body, staffRole) : body;
+    const row = productToRow(safeBody);
     const categoryIds = productCategoryIds(body);
     const admin = getSupabaseAdmin();
     await assertProductReferences(admin, {
@@ -543,13 +564,16 @@ export async function createEntity(
 export async function updateEntity(
   entity: CatalogEntity,
   id: string,
-  body: unknown
+  body: unknown,
+  staffRole: StaffRole = "admin"
 ): Promise<{ id: string }> {
   // id y payload se validan ANTES de abrir el cliente (400, no 503/500).
   reqId(id);
 
   if (entity === "products") {
-    const row = productToRow(body);
+    const safeBody =
+      staffRole === "employee" ? stripEmployeeCost(body, staffRole) : body;
+    const row = productToRow(safeBody);
     if (row.id !== id) {
       throw new ValidationError(
         `El ID del cuerpo ("${row.id}") no coincide con el de la URL ("${id}").`
@@ -563,9 +587,14 @@ export async function updateEntity(
       categoryIds,
     });
 
+    const updatePayload = productUpdateRow(row);
+    if (staffRole === "employee") {
+      delete updatePayload.cost_cents; // el empleado no puede tocar costos
+    }
+
     const updated = await admin
       .from("products")
-      .update(productUpdateRow(row))
+      .update(updatePayload)
       .eq("id", id)
       .select("id");
     if (updated.error) {

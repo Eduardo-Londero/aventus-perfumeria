@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import sharp from "sharp";
-import { requireAdmin } from "@/lib/server/adminGuard";
+import { requireStaff } from "@/lib/server/adminGuard";
 import { rateLimit, getClientIp } from "@/lib/server/rateLimit";
 import { getSupabaseAdmin } from "@/lib/server/supabaseAdmin";
 
@@ -83,7 +83,7 @@ function sanitizeBaseName(name: string): string {
 }
 
 export async function POST(req: NextRequest) {
-  const guard = await requireAdmin(req);
+  const guard = await requireStaff(req);
   if (guard instanceof NextResponse) return guard;
 
   const rl = rateLimit(`upload:${getClientIp(req)}`, 30, 60_000);
@@ -229,36 +229,109 @@ export async function POST(req: NextRequest) {
   const unique = `${base}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const filename = `${unique}.${ext}`;
 
-  await ensureBucket();
-
   const admin = getSupabaseAdmin();
-  const { error } = await admin.storage
-    .from(BUCKET)
-    .upload(filename, output, {
-      contentType,
-      upsert: false,
+  let reservationId: string | null = null;
+
+  const releaseReservation = async () => {
+    const id = reservationId;
+    if (!id) return;
+    reservationId = null;
+    await admin
+      .rpc("release_media_asset", { p_id: id })
+      .then(() => undefined, () => undefined);
+  };
+
+  try {
+    // Reserva atómica ANTES de tocar Storage. Si no hay cupo, no se sube
+    // ningún archivo. Si falla la subida/confirmación, se libera el cupo.
+    const reserved = await admin.rpc("reserve_media_slot", {
+      p_created_by: guard.sub,
+    });
+    if (reserved.error) {
+      const raw = reserved.error.message || "";
+      if (raw.includes("PHOTO_LIMIT_REACHED")) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: "PHOTO_LIMIT_REACHED",
+            message: "Se alcanzó el límite de fotos del plan actual.",
+          },
+          { status: 409 }
+        );
+      }
+      return NextResponse.json(
+        { ok: false, code: "UPLOAD_FAILED", message: "No se pudo reservar cupo de foto." },
+        { status: 502 }
+      );
+    }
+    reservationId = reserved.data as string;
+
+    await ensureBucket();
+
+    const { error } = await admin.storage
+      .from(BUCKET)
+      .upload(filename, output, {
+        contentType,
+        upsert: false,
+      });
+
+    if (error) {
+      await releaseReservation();
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "UPLOAD_FAILED",
+          message: `No se pudo guardar la imagen en Storage: ${error.message}`,
+        },
+        { status: 502 }
+      );
+    }
+
+    const { data: { publicUrl } } = admin.storage.from(BUCKET).getPublicUrl(filename);
+
+    const confirmed = await admin.rpc("confirm_media_asset", {
+      p_id: reservationId,
+      p_storage_path: filename,
+      p_public_url: publicUrl,
+      p_metadata: {
+        bytes: output.length,
+        width,
+        height,
+        cropped,
+        content_type: contentType,
+        original_name: file.name,
+      },
     });
 
-  if (error) {
+    if (confirmed.error) {
+      await releaseReservation();
+      await admin.storage.from(BUCKET).remove([filename]).then(
+        () => undefined,
+        () => undefined
+      );
+      return NextResponse.json(
+        { ok: false, code: "UPLOAD_FAILED", message: "No se pudo registrar la imagen." },
+        { status: 502 }
+      );
+    }
+
+    reservationId = null;
+
+    return NextResponse.json({
+      ok: true,
+      url: publicUrl,
+      thumbnailUrl: publicUrl,
+      bytes: output.length,
+      width,
+      height,
+      cropped,
+    });
+  } catch (error) {
+    await releaseReservation();
+    const message = error instanceof Error ? error.message : "Error desconocido";
     return NextResponse.json(
-      {
-        ok: false,
-        code: "UPLOAD_FAILED",
-        message: `No se pudo guardar la imagen en Storage: ${error.message}`,
-      },
+      { ok: false, code: "UPLOAD_FAILED", message: `No se pudo subir la imagen: ${message}` },
       { status: 502 }
     );
   }
-
-  const { data: { publicUrl } } = admin.storage.from(BUCKET).getPublicUrl(filename);
-
-  return NextResponse.json({
-    ok: true,
-    url: publicUrl,
-    thumbnailUrl: publicUrl,
-    bytes: output.length,
-    width,
-    height,
-    cropped,
-  });
 }

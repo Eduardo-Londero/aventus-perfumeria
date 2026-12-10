@@ -500,6 +500,81 @@ export interface ProductRanking {
   share: number; // % del ingreso por productos
 }
 
+export interface ProductMargin {
+  productId: string;
+  name: string;
+  unitsSold: number;
+  salePrice: number; // precio promedio por unidad, pesos
+  unitCost: number | null; // costo snapshot promedio por unidad, pesos
+  grossProfitPerUnit: number | null;
+  marginPct: number | null;
+  revenue: number;
+  cost: number | null;
+  grossProfit: number | null;
+  incomplete: boolean;
+}
+
+/**
+ * Margen de ganancia por producto vendido. Fórmulas:
+ *   ganancia bruta = precio - costo
+ *   margen %       = ganancia / precio * 100
+ * Si alguna unidad no tiene `order_items.cost_cents`, el producto queda marcado
+ * incompleto; NO se usa `products.cost_cents` actual.
+ */
+export async function getProductMargin(from: string, to: string): Promise<ProductMargin[]> {
+  const orders = await fetchOrdersInRange(from, to);
+  const valid = orders.filter(isValidSale);
+
+  const agg = new Map<
+    string,
+    { name: string; units: number; revenue: number; cost: number; unknownUnits: number }
+  >();
+
+  for (const o of valid) {
+    for (const it of o.order_items ?? []) {
+      const e = agg.get(it.product_id) ?? {
+        name: it.name,
+        units: 0,
+        revenue: 0,
+        cost: 0,
+        unknownUnits: 0,
+      };
+      const qty = it.quantity ?? 0;
+      e.units += qty;
+      e.revenue += it.line_total_cents ?? 0;
+      if (it.cost_cents == null) e.unknownUnits += qty;
+      else e.cost += it.cost_cents * qty;
+      if (!e.name) e.name = it.name;
+      agg.set(it.product_id, e);
+    }
+  }
+
+  return Array.from(agg.entries())
+    .map(([productId, e]) => {
+      const complete = e.units > 0 && e.unknownUnits === 0;
+      const revenueCents = e.revenue;
+      const costCents = complete ? e.cost : null;
+      const profitCents = costCents == null ? null : revenueCents - costCents;
+      return {
+        productId,
+        name: e.name,
+        unitsSold: e.units,
+        salePrice: e.units > 0 ? centsToPesos(revenueCents / e.units) : 0,
+        unitCost: costCents == null || e.units === 0 ? null : centsToPesos(costCents / e.units),
+        grossProfitPerUnit: profitCents == null || e.units === 0 ? null : centsToPesos(profitCents / e.units),
+        marginPct:
+          profitCents == null || revenueCents <= 0
+            ? null
+            : (profitCents / revenueCents) * 100,
+        revenue: centsToPesos(revenueCents),
+        cost: costCents == null ? null : centsToPesos(costCents),
+        grossProfit: profitCents == null ? null : centsToPesos(profitCents),
+        incomplete: !complete,
+      };
+    })
+    .sort((a, b) => b.unitsSold - a.unitsSold || a.name.localeCompare(b.name));
+}
+
 export async function getProductRanking(
   from: string,
   to: string
@@ -738,24 +813,25 @@ export async function getSalesByDay(from: string, to: string): Promise<SalesByDa
 
 export async function getRecentActivity(limit = 20): Promise<any[]> {
   const admin = getSupabaseAdmin();
+  // Auditoría GLOBAL (no solo pedidos). `order_activity_log` sigue existiendo
+  // para el historial visible dentro de cada pedido.
   const { data, error } = await admin
-    .from("order_activity_log")
-    .select("id, order_id, actor, event_type, field, old_value, new_value, metadata, created_at")
+    .from("audit_log")
+    .select("*")
     .order("created_at", { ascending: false })
     .limit(limit);
   if (error) throw new Error(error.message);
 
-  // Resolver order_number
-  const orderIds = Array.from(new Set((data ?? []).map((r: any) => r.order_id)));
-  const { data: orders } = await admin
-    .from("orders")
-    .select("id, order_number, customer_name")
-    .in("id", orderIds);
-  const byId = new Map((orders ?? []).map((o: any) => [o.id, o]));
   return (data ?? []).map((r: any) => ({
     ...r,
-    orderNumber: byId.get(r.order_id)?.order_number ?? null,
-    customerName: byId.get(r.order_id)?.customer_name ?? null,
+    order_id: r.entity === "orders" ? r.entity_id : null,
+    event_type: r.action ?? r.event_type ?? "audit",
+    field: r.module ?? r.entity ?? null,
+    old_value: r.before_data == null ? null : JSON.stringify(r.before_data).slice(0, 300),
+    new_value: r.after_data == null ? null : JSON.stringify(r.after_data).slice(0, 300),
+    actor_name: r.actor_name ?? r.actor ?? null,
+    orderNumber: r.order_number ?? (r.entity === "orders" ? r.entity_id : null),
+    customerName: r.actor_name ?? null,
   }));
 }
 
@@ -813,7 +889,7 @@ export interface Profitability {
   revenue: number;
   /** Envío cobrado en esos pedidos (informativo; no se descuenta su costo). */
   shippingRevenue: number;
-  /** Costo de adquisición: snapshot `order_items.cost_cents`, o si es NULL el costo ACTUAL de `products.cost_cents`. */
+  /** Costo de adquisición: snapshot `order_items.cost_cents`; si es NULL el pedido queda incompleto. */
   cost: number;
   /** Ganancia BRUTA = facturación - costo de adquisición. NO es ganancia neta. */
   grossProfit: number;
@@ -841,22 +917,12 @@ export async function getProfitability(
   // reembolsadas). `Cobrado` es métrica aparte; no se mezcla con facturación.
   const valid = orders.filter(isValidSale);
 
-  // Costo de adquisición: primero el snapshot histórico del ítem
-  // (`order_items.cost_cents`, el vigente al momento de la venta) y, si es
-  // NULL (pedidos anteriores a la migración 0014), el costo ACTUAL del
-  // producto. Sin eso, cargar costos en el catálogo no movía este cuadro
-  // porque todos los ítems históricos tienen el snapshot en NULL.
-  const admin = getSupabaseAdmin();
-  const { data: costRows } = await admin
-    .from("products")
-    .select("id, cost_cents");
-  const costByProductId = new Map<string, number>(
-    (costRows ?? [])
-      .filter((p: any) => p.cost_cents != null)
-      .map((p: any) => [p.id, p.cost_cents as number])
-  );
+  // Costo de adquisición: sólo snapshot histórico del ítem
+  // (`order_items.cost_cents`, el vigente al momento de la venta). Los pedidos
+  // sin snapshot NO se rellenan con el costo actual del producto: se marcan
+  // como incompletos. No se inventan costos históricos.
   const unitCostOf = (it: any): number | null =>
-    it.cost_cents != null ? it.cost_cents : (costByProductId.get(it.product_id) ?? null);
+    it.cost_cents != null ? it.cost_cents : null;
 
   let revenue = 0;
   let shippingRevenue = 0;

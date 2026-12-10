@@ -12,7 +12,7 @@ import {
   employeeInternalEmail,
   normalizeUsername,
   verifyEmployeePassword,
-  EMPLOYEE_EMAIL_DOMAIN,
+  type EmployeeRow,
 } from "@/lib/server/staffService";
 import type { User } from "@/types/auth";
 
@@ -23,16 +23,15 @@ export const dynamic = "force-dynamic";
  * ==========================
  * Punto de entrada para la sesión de panel (admin O empleado).
  *
- * Flujo A (admin):
- *   Lee ADMIN_EMAIL / ADMIN_PASSWORD SOLO en el servidor y valida esas
- *   credenciales. Emite cookie HMAC con role="admin".
+ * Flujo A (admin): email + contraseña `ADMIN_EMAIL` / `ADMIN_PASSWORD`,
+ *   cookie HMAC con role="admin".
  *
- * Flujo B (empleado):
- *   Si el email termina con @empleados.aventus.local o se reconoce como
- *   email técnico interno, valida la contraseña contra Supabase Auth.
- *   Emite cookie HMAC con role="employee".
+ * Flujo B (empleado): usuario + contraseña. El servidor busca el empleado
+ *   por `username`, verifica la contraseña contra Supabase Auth con el
+ *   email técnico interno `username@empleados.aventus.local`, y emite cookie
+ *   HMAC con role="employee". El empleado nunca ve ni necesita un email.
  *
- * Seguridad: limitación de intentos por IP aplica a ambos flujos.
+ * Errores son genéricos para no revelar si un usuario existe.
  */
 
 const WINDOW_MS = 60_000;
@@ -43,7 +42,6 @@ interface AttemptBucket {
   resetAt: number;
 }
 
-// Límite de intentos en memoria (se reinicia junto con el proceso).
 const attemptsByIp = new Map<string, AttemptBucket>();
 
 function clientIp(req: NextRequest): string {
@@ -68,13 +66,18 @@ function registerFailure(ip: string): void {
   if (bucket) bucket.count += 1;
 }
 
-/** Detecta si el email corresponde a un empleado técnico interno. */
-function isEmployeeEmail(email: string): boolean {
-  const lower = email.toLowerCase().trim();
+function invalidCredentials(ip: string) {
+  registerFailure(ip);
+  return NextResponse.json(
+    { code: "INVALID_CREDENTIALS", message: "Usuario o contraseña incorrectos." },
+    { status: 401 }
+  );
+}
+
+function cookieSecure(req: NextRequest): boolean {
   return (
-    lower === process.env.ADMIN_EMAIL?.toLowerCase() ||
-    lower.endsWith(`@${EMPLOYEE_EMAIL_DOMAIN.replace(/\./g, "\\.")}`) ||
-    /^empleado-[0-9]+@/.test(lower)
+    req.headers.get("x-forwarded-proto") === "https" ||
+    req.nextUrl.protocol === "https:"
   );
 }
 
@@ -101,14 +104,27 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const { email, password } = (body ?? {}) as { email?: unknown; password?: unknown };
+  const payload = (body ?? {}) as {
+    email?: unknown;
+    username?: unknown;
+    password?: unknown;
+  };
+  // El frontend envía `email`; aceptamos `username`. En empleados el valor
+  // recibido es el USUARIO, no un email. Siempre se lo normaliza a minúsculas.
+  const rawIdentifier =
+    typeof payload.username === "string"
+      ? payload.username
+      : typeof payload.email === "string"
+        ? payload.email
+        : "";
+
   if (
-    typeof email !== "string" ||
-    typeof password !== "string" ||
-    email.length === 0 ||
-    email.length > 254 ||
-    password.length === 0 ||
-    password.length > 256
+    !rawIdentifier ||
+    rawIdentifier.length === 0 ||
+    rawIdentifier.length > 254 ||
+    typeof payload.password !== "string" ||
+    payload.password.length === 0 ||
+    payload.password.length > 256
   ) {
     return NextResponse.json(
       { code: "INVALID_BODY", message: "Email y contraseña son requeridos." },
@@ -116,21 +132,20 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const trimmedEmail = email.trim().toLowerCase();
-  const trimmedPassword = password;
+  const trimmedPassword = payload.password;
+  const trimmedIdentifier = rawIdentifier.trim().toLowerCase();
 
   // ---------- Flujo A: Administrador ----------
   const configuredEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
   const configuredPassword = process.env.ADMIN_PASSWORD;
 
-  if (configuredEmail && configuredPassword && !isEmployeeEmail(trimmedEmail)) {
-    const emailMatches = await secureEquals(
-      trimmedEmail,
-      configuredEmail
-    );
+  if (
+    configuredEmail &&
+    configuredPassword &&
+    trimmedIdentifier === configuredEmail
+  ) {
     const passwordMatches = await secureEquals(trimmedPassword, configuredPassword);
-
-    if (emailMatches && passwordMatches) {
+    if (passwordMatches) {
       const token = await signAdminSession({
         sub: configuredEmail,
         exp: Math.floor(Date.now() / 1000) + ADMIN_SESSION_TTL_SECONDS,
@@ -146,10 +161,6 @@ export async function POST(req: NextRequest) {
           { status: 503 }
         );
       }
-
-      const isSecure =
-        req.headers.get("x-forwarded-proto") === "https" ||
-        req.nextUrl.protocol === "https:";
 
       const response = NextResponse.json({
         ok: true,
@@ -168,138 +179,101 @@ export async function POST(req: NextRequest) {
       response.cookies.set(
         ADMIN_SESSION_COOKIE,
         token,
-        adminSessionCookieOptions(isSecure, ADMIN_SESSION_TTL_SECONDS)
+        adminSessionCookieOptions(cookieSecure(req), ADMIN_SESSION_TTL_SECONDS)
       );
 
       return response;
     }
+    // Si el identifier coincide con el admin pero la clave no, NO probamos
+    // como empleado; no queremos confundir el espacio de nombres.
+    return invalidCredentials(ip);
   }
 
   // ---------- Flujo B: Empleado ----------
-  if (isEmployeeEmail(trimmedEmail)) {
-    try {
-      const valid = await verifyEmployeePassword(trimmedEmail, trimmedPassword);
-      if (!valid) {
-        registerFailure(ip);
-        return NextResponse.json(
-          { code: "INVALID_CREDENTIALS", message: "Email o contraseña incorrectos." },
-          { status: 401 }
-        );
-      }
-
-      // Buscar el perfil de empleado para generar la sesión.
-      const admin = getSupabaseAdmin();
-      const { data: profile, error } = await admin
-        .from("profiles")
-        .select(
-          "id, username, first_name, last_name, full_name, phone, is_active, created_at"
-        )
-        .eq("role", "employee")
-        .eq("is_active", true)
-        .maybeSingle();
-
-      if (error || !profile) {
-        registerFailure(ip);
-        return NextResponse.json(
-          { code: "INVALID_CREDENTIALS", message: "Credenciales incorrectas." },
-          { status: 401 }
-        );
-      }
-
-      if (!profile.is_active) {
-        return NextResponse.json(
-          { code: "ACCOUNT_DISABLED", message: "La cuenta de empleado está desactivada." },
-          { status: 401 }
-        );
-      }
-
-      const name = employeeDisplayName(profile as any);
-      const parts = name.split(/\s+/);
-      const username = (profile as any).username || `empleado-${Math.floor(Math.random() * 10000)}`;
-
-      // Emitir sesión employee. Sub usa el UUID del perfil employee.
-      const token = await signAdminSession({
-        sub: profile.id,
-        role: "employee",
-        name: name,
-        exp: Math.floor(Date.now() / 1000) + ADMIN_SESSION_TTL_SECONDS,
-      });
-
-      if (!token) {
-        return NextResponse.json(
-          {
-            code: "ADMIN_SESSION_SECRET_MISSING",
-            message:
-              "Falta ADMIN_SESSION_SECRET (o ADMIN_PASSWORD con al menos 8 caracteres) para firmar la sesión del panel.",
-          },
-          { status: 503 }
-        );
-      }
-
-      const isSecure =
-        req.headers.get("x-forwarded-proto") === "https" ||
-        req.nextUrl.protocol === "https:";
-
-      const user: User = {
-        id: profile.id,
-        name: parts[0] || "Empleado",
-        lastName: parts.slice(1).join(" "),
-        email: trimmedEmail,
-        username,
-        phone: profile.phone || "",
-        role: "employee",
-        createdAt: profile.created_at,
-      };
-
-      const response = NextResponse.json({
-        ok: true,
-        role: "employee",
-        user,
-      });
-
-      response.cookies.set(
-        ADMIN_SESSION_COOKIE,
-        token,
-        adminSessionCookieOptions(isSecure, ADMIN_SESSION_TTL_SECONDS)
-      );
-
-      return response;
-    } catch (error) {
-      registerFailure(ip);
-      return errorResponse(error as unknown as unknown);
+  try {
+    const username = normalizeUsername(trimmedIdentifier);
+    if (!username || username.includes("@")) {
+      return invalidCredentials(ip);
     }
-  }
 
-  // Si no reconocemos el email ni como admin ni como empleado.
-  registerFailure(ip);
-  return NextResponse.json(
-    { code: "INVALID_CREDENTIALS", message: "Email o contraseña incorrectos." },
-    { status: 401 }
-  );
-}
+    const admin = getSupabaseAdmin();
+    const { data: profileData, error } = await admin
+      .from("profiles")
+      .select(
+        "id, username, first_name, last_name, full_name, phone, is_active, created_at"
+      )
+      .eq("role", "employee")
+      .eq("is_active", true)
+      .eq("username", username)
+      .maybeSingle();
 
-/** Función auxiliar para evitar repetir errorResponse. */
-function errorResponse(error: unknown): NextResponse {
-  if (
-    error &&
-    typeof error === "object" &&
-    "code" in error &&
-    "status" in error &&
-    typeof (error as { status: unknown }).status === "number"
-  ) {
-    const shaped = error as { code: string; status: number; message?: string };
-    return NextResponse.json(
-      {
-        ok: false,
-        code: shaped.code,
-        message: shaped.message ?? "Error en la petición.",
-      },
-      { status: shaped.status }
+    if (error || !profileData) return invalidCredentials(ip);
+    const profile = profileData as unknown as EmployeeRow;
+
+    const internalEmail = employeeInternalEmail(username);
+    const valid = await verifyEmployeePassword(internalEmail, trimmedPassword);
+    if (!valid) return invalidCredentials(ip);
+
+    // Marcar último login (no se expone password/token). No bloquea si falla.
+    void admin
+      .from("profiles")
+      .update({ last_login_at: new Date().toISOString() })
+      .eq("id", profile.id)
+      .then(() => undefined, () => undefined);
+
+    const name = employeeDisplayName(profile);
+    const parts = name.split(/\s+/);
+    const sessionUsername = profile.username || username;
+
+    const token = await signAdminSession({
+      sub: profile.id,
+      role: "employee",
+      name,
+      exp: Math.floor(Date.now() / 1000) + ADMIN_SESSION_TTL_SECONDS,
+    });
+
+    if (!token) {
+      return NextResponse.json(
+        {
+          code: "ADMIN_SESSION_SECRET_MISSING",
+          message:
+            "Falta ADMIN_SESSION_SECRET (o ADMIN_PASSWORD con al menos 8 caracteres) para firmar la sesión del panel.",
+        },
+        { status: 503 }
+      );
+    }
+
+    const user: User = {
+      id: profile.id,
+      name: parts[0] || "Empleado",
+      lastName: parts.slice(1).join(" "),
+      email: sessionUsername, // no se expone el email técnico interno
+      username: sessionUsername,
+      phone: profile.phone || "",
+      role: "employee",
+      createdAt: profile.created_at,
+    };
+
+    const response = NextResponse.json({
+      ok: true,
+      role: "employee",
+      user,
+    });
+
+    response.cookies.set(
+      ADMIN_SESSION_COOKIE,
+      token,
+      adminSessionCookieOptions(cookieSecure(req), ADMIN_SESSION_TTL_SECONDS)
     );
-  }
-  return NextResponse.json(
-    { ok: false, code: "INTERNAL", message: "Error interno al iniciar sesión." },
-    { status: 500 }
-  );
-}
 
+    return response;
+  } catch (error) {
+    // Si el backend no está disponible no revelamos detalles; no es
+    // "credencial incorrecta". Sin embargo, si verifyEmployeePassword falla
+    // por red, `valid=false`. Los errores reales se loguean server-side.
+    if (typeof console !== "undefined") {
+      console.error("[admin-login] error en login de empleado:", error);
+    }
+    return invalidCredentials(ip);
+  }
+}

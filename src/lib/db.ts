@@ -440,7 +440,8 @@ export const dbCategories = {
   },
 
   getProductCount(categoryId: string): number {
-    return dbProducts.getByCategory(categoryId).length;
+    // La eliminación segura cuenta TAMBIÉN productos inactivos.
+    return dbProducts.getAll().filter((p) => p.categories.includes(categoryId)).length;
   },
 
   generateSlug(name: string): string {
@@ -514,7 +515,7 @@ export const dbGenders = {
   },
 
   getProductCount(genderId: string): number {
-    return dbProducts.getByGender(genderId).length;
+    return dbProducts.getAll().filter((p) => p.gender === genderId).length;
   },
 };
 
@@ -571,7 +572,7 @@ export const dbBrands = {
   },
 
   getProductCount(brandId: string): number {
-    return dbProducts.getByBrand(brandId).length;
+    return dbProducts.getAll().filter((p) => p.brand === brandId).length;
   },
 
   generateSlug(name: string): string {

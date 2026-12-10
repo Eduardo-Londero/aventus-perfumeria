@@ -1,12 +1,25 @@
 import type { Metadata } from "next";
 import Image from "next/image";
 import { siteConfig } from "@/config/site";
-import WhatsAppButton from "@/components/layout/WhatsAppButton";
+import { getSupabase, hasSupabasePublicConfig } from "@/lib/supabaseClient";
+
+export const revalidate = 30;
 
 export const metadata: Metadata = {
   title: "Nosotros | Aventus Perfumería",
   description:
     "Conocé nuestra historia y propuesta. Perfumes originales con atención personalizada.",
+};
+
+const NOSOTROS_DEFAULTS = {
+  heroTitle: "Sobre Aventus",
+  heroSubtitle: "Fragancias que te representan",
+  heroImage: "https://images.unsplash.com/photo-1541643600914-78b084683601?w=1920&q=80",
+  historyTitle: "Una pasión por las fragancias",
+  historyContent:
+    "Aventus Perfumería nació de la pasión por las fragancias y el deseo de acercar a cada persona el perfume perfecto. Creemos que un aroma es más que un accesorio: es una declaración de identidad, un recuerdo, una firma personal.",
+  historyImage: "https://images.unsplash.com/photo-1594035910387-fea47794261f?w=800&q=80",
+  proposalTitle: "Nuestra propuesta",
 };
 
 const values = [
@@ -42,14 +55,32 @@ const values = [
   },
 ];
 
-export default function NosotrosPage() {
+export default async function NosotrosPage() {
+  let savedContent: Partial<typeof NOSOTROS_DEFAULTS> = {};
+  if (hasSupabasePublicConfig()) {
+    try {
+      const supabase = getSupabase();
+      const { data } = await supabase
+        .from("store_settings")
+        .select("value")
+        .eq("key", "page_content_nosotros")
+        .maybeSingle();
+      if (data?.value && typeof data.value === "object") {
+        savedContent = data.value as Partial<typeof NOSOTROS_DEFAULTS>;
+      }
+    } catch {
+      // Contenido base si Supabase no responde; la tienda no se cae.
+    }
+  }
+  const pageContent = { ...NOSOTROS_DEFAULTS, ...savedContent };
+
   return (
     <div>
       {/* Hero */}
       <section className="relative h-[60vh] min-h-[400px] flex items-center justify-center overflow-hidden">
         <div className="absolute inset-0">
           <Image
-            src="https://images.unsplash.com/photo-1541643600914-78b084683601?w=1920&q=80"
+            src={pageContent.heroImage || NOSOTROS_DEFAULTS.heroImage}
             alt="Sobre Aventus Perfumería"
             fill
             className="object-cover"
@@ -62,10 +93,10 @@ export default function NosotrosPage() {
             Sobre nosotros
           </p>
           <h1 className="font-serif text-4xl sm:text-5xl lg:text-6xl text-white leading-tight mb-4">
-            Sobre Aventus
+            {pageContent.heroTitle}
           </h1>
           <p className="text-lg text-white/80 max-w-2xl mx-auto">
-            {siteConfig.tagline}
+            {pageContent.heroSubtitle}
           </p>
         </div>
       </section>
@@ -77,15 +108,10 @@ export default function NosotrosPage() {
             <div>
               <p className="section-subtitle mb-3">Nuestra historia</p>
               <h2 className="section-title mb-6">
-                Una pasión por las fragancias
+                {pageContent.historyTitle}
               </h2>
               <div className="space-y-4 text-charcoal-600 leading-relaxed">
-                <p>
-                  Aventus Perfumería nació de la pasión por las fragancias y el
-                  deseo de acercar a cada persona el perfume perfecto. Creemos
-                  que un aroma es más que un accesorio: es una declaración de
-                  identidad, un recuerdo, una firma personal.
-                </p>
+                <p>{pageContent.historyContent}</p>
                 <p>
                   Trabajamos con las marcas más exclusivas del mundo y
                   seleccionamos cada fragancia con cuidado para ofrecerte una
@@ -100,7 +126,7 @@ export default function NosotrosPage() {
             </div>
             <div className="relative aspect-[4/5] overflow-hidden rounded-lg">
               <Image
-                src="https://images.unsplash.com/photo-1594035910387-fea47794261f?w=800&q=80"
+                src={pageContent.historyImage || NOSOTROS_DEFAULTS.historyImage}
                 alt="Nuestra historia"
                 fill
                 className="object-cover"
@@ -115,7 +141,7 @@ export default function NosotrosPage() {
         <div className="container-aventus">
           <div className="text-center mb-16">
             <p className="section-subtitle mb-3">Qué nos hace únicos</p>
-            <h2 className="section-title">Nuestra propuesta</h2>
+            <h2 className="section-title">{pageContent.proposalTitle}</h2>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-8">
             {values.map((value) => (

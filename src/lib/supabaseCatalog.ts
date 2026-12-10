@@ -122,32 +122,23 @@ export async function fetchCatalog(): Promise<CatalogPayload> {
     "product_categories"
   );
 
-  // Secciones del home: degradan a lista vacía (el consumidor usa la semilla)
-  // para que un problema del CMS nunca deje la tienda sin catálogo.
-  const sectionResult = sections as QueryResult<HomeSectionRow>;
-  let homeSections: HomepageSection[] = [];
-  if (sectionResult.error) {
-    console.error(
-      "[supabaseCatalog] no se pudieron leer las secciones del home:",
-      sectionResult.error.message
-    );
-  } else {
-    homeSections = (sectionResult.data ?? []).map(
-      homeSectionRowToHomepageSection
-    );
-  }
+  // Secciones del home y banners: colección vacía ≠ error. Un fetch
+  // exitoso sin filas NO vuelve a la semilla; un error sube al `catch` del
+  // storefront. No se puede dejar la tienda sin catálogo por una tabla
+  // ausente silenciosa.
+  const sectionRows = unwrap<HomeSectionRow>(
+    sections as QueryResult<HomeSectionRow>,
+    "home_sections"
+  );
+  const homeSections: HomepageSection[] = sectionRows.map(
+    homeSectionRowToHomepageSection
+  );
 
-  // Banners: mismo criterio (error → lista vacía → la tienda usa su semilla).
-  const bannerResult = banners as QueryResult<BannerRow>;
-  let bannerList: Banner[] = [];
-  if (bannerResult.error) {
-    console.error(
-      "[supabaseCatalog] no se pudieron leer los banners:",
-      bannerResult.error.message
-    );
-  } else {
-    bannerList = (bannerResult.data ?? []).map(bannerRowToBanner);
-  }
+  const bannerRows = unwrap<BannerRow>(
+    banners as QueryResult<BannerRow>,
+    "banners"
+  );
+  const bannerList: Banner[] = bannerRows.map(bannerRowToBanner);
 
   return {
     genders: genderRows.map(genderRowToGender),

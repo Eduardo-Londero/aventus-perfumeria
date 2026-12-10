@@ -1,18 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hasEmailConfig, sendEmail } from "@/lib/server/emailService";
-import { verifyAdminSession, ADMIN_SESSION_COOKIE } from "@/lib/session";
+import { requireAdmin } from "@/lib/server/adminGuard";
 
 export async function POST(req: NextRequest) {
   // Solo administradores (o llamadas internas con secreto) pueden enviar emails.
-  const token = req.cookies.get(ADMIN_SESSION_COOKIE)?.value;
-  const session = await verifyAdminSession(token);
   const internalSecret = req.headers.get("x-internal-secret");
   const isInternal =
     !!process.env.EMAIL_INTERNAL_SECRET &&
     internalSecret === process.env.EMAIL_INTERNAL_SECRET;
 
-  if (!session && !isInternal) {
-    return NextResponse.json({ ok: false, message: "No autorizado." }, { status: 401 });
+  if (!isInternal) {
+    const guard = await requireAdmin(req);
+    if (guard instanceof NextResponse) return guard;
   }
 
   if (!hasEmailConfig()) {

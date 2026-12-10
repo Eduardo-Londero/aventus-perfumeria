@@ -1,16 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminSession, ADMIN_SESSION_COOKIE } from "@/lib/session";
+import { requireAdmin } from "@/lib/server/adminGuard";
 import { getSupabaseAdmin } from "@/lib/server/supabaseAdmin";
 import { refundPayment } from "@/lib/mercadopago";
 import { sendEmail } from "@/lib/server/emailService";
 import { orderCancelledEmail } from "@/lib/server/emailTemplates";
 
 export async function POST(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const token = req.cookies.get(ADMIN_SESSION_COOKIE)?.value;
-  const session = await verifyAdminSession(token);
-  if (!session) {
-    return NextResponse.json({ ok: false, message: "No autorizado." }, { status: 401 });
-  }
+  const guard = await requireAdmin(req);
+  if (guard instanceof NextResponse) return guard;
+  const session = guard;
 
   const params = await context.params;
   const orderNumber = params.id;

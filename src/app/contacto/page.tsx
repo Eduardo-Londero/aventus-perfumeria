@@ -1,10 +1,24 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Image from "next/image";
-import { siteConfig, generateWhatsAppUrl } from "@/config/site";
+import { siteConfig } from "@/config/site";
+
+const CONTACTO_DEFAULTS = {
+  heroTitle: "Hablemos",
+  heroSubtitle:
+    "Estamos para ayudarte. Escribinos por cualquiera de estos canales.",
+  heroImage: "https://images.unsplash.com/photo-1592945403244-b3fbafd7f539?w=1920&q=80",
+  whatsapp: siteConfig.whatsapp.number,
+  instagram: siteConfig.instagram.username,
+  email: (siteConfig.contact?.email as string) || "info@aventus.com",
+  phone: (siteConfig.store.phone as string) || "",
+  address: siteConfig.store.address,
+  mapsUrl: siteConfig.store.mapsUrl,
+};
 
 export default function ContactoPage() {
+  const [cmsContent, setCmsContent] = useState(CONTACTO_DEFAULTS);
   const [form, setForm] = useState({
     name: "",
     email: "",
@@ -15,6 +29,20 @@ export default function ContactoPage() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/page-content/contacto")
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled) return;
+        if (data?.ok && data.value && typeof data.value === "object") {
+          setCmsContent({ ...CONTACTO_DEFAULTS, ...(data.value as object) });
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
 
   const validate = () => {
     const newErrors: Record<string, string> = {};
@@ -47,13 +75,27 @@ export default function ContactoPage() {
     if (!validate()) return;
 
     setIsSubmitting(true);
-
-    // Simular envío (aquí se conectaría con un servicio de email/backend)
-    // Pendiente: integrar con Resend, SendGrid o SMTP
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-
-    setIsSubmitted(true);
-    setIsSubmitting(false);
+    try {
+      const res = await fetch("/api/contact", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(form),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        throw new Error(data.message || "No se pudo enviar la consulta.");
+      }
+      setIsSubmitted(true);
+    } catch (err) {
+      setErrors({
+        message:
+          err instanceof Error
+            ? err.message
+            : "No se pudo enviar la consulta. Intentá nuevamente.",
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleChange = (
@@ -71,6 +113,11 @@ export default function ContactoPage() {
       });
     }
   };
+
+  const whatsappNumber = String(cmsContent.whatsapp || siteConfig.whatsapp.number || "").replace(/\D/g, "");
+  const whatsappUrl = `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(
+    siteConfig.whatsapp.message || ""
+  )}`;
 
   // Si fue enviado, mostrar confirmación
   if (isSubmitted) {
@@ -106,7 +153,7 @@ export default function ContactoPage() {
       <section className="relative h-[50vh] min-h-[300px] flex items-center justify-center overflow-hidden">
         <div className="absolute inset-0">
           <Image
-            src="https://images.unsplash.com/photo-1592945403244-b3fbafd7f539?w=1920&q=80"
+            src={cmsContent.heroImage || CONTACTO_DEFAULTS.heroImage}
             alt="Contacto"
             fill
             className="object-cover"
@@ -119,10 +166,10 @@ export default function ContactoPage() {
             Contacto
           </p>
           <h1 className="font-serif text-4xl sm:text-5xl lg:text-6xl text-white leading-tight mb-4">
-            Hablemos
+            {cmsContent.heroTitle}
           </h1>
           <p className="text-lg text-white/80 max-w-2xl mx-auto">
-            Estamos para ayudarte. Escribinos por cualquiera de estos canales.
+            {cmsContent.heroSubtitle}
           </p>
         </div>
       </section>
@@ -133,7 +180,7 @@ export default function ContactoPage() {
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 mb-16">
             {/* WhatsApp */}
             <a
-              href={generateWhatsAppUrl(siteConfig.whatsapp.message)}
+              href={whatsappUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="bg-white border border-charcoal-100 rounded-lg p-8 text-center hover:shadow-lg transition-shadow duration-300"
@@ -150,7 +197,7 @@ export default function ContactoPage() {
               <h3 className="font-serif text-xl text-charcoal-900 mb-2">
                 WhatsApp
               </h3>
-              <p className="text-charcoal-600">{siteConfig.whatsapp.number}</p>
+              <p className="text-charcoal-600">{cmsContent.whatsapp || siteConfig.whatsapp.number}</p>
               <p className="text-sm text-charcoal-500 mt-1">
                 Respuesta rápida
               </p>
@@ -158,7 +205,7 @@ export default function ContactoPage() {
 
             {/* Instagram */}
             <a
-              href={siteConfig.instagram.url}
+              href={cmsContent.instagram?.startsWith("http") ? cmsContent.instagram : `https://instagram.com/${cmsContent.instagram || siteConfig.instagram.username}`}
               target="_blank"
               rel="noopener noreferrer"
               className="bg-white border border-charcoal-100 rounded-lg p-8 text-center hover:shadow-lg transition-shadow duration-300"
@@ -175,7 +222,7 @@ export default function ContactoPage() {
               <h3 className="font-serif text-xl text-charcoal-900 mb-2">
                 Instagram
               </h3>
-              <p className="text-charcoal-600">{siteConfig.instagram.username}</p>
+              <p className="text-charcoal-600">{cmsContent.instagram || siteConfig.instagram.username}</p>
               <p className="text-sm text-charcoal-500 mt-1">
                 Novedades y ofertas
               </p>
@@ -183,7 +230,7 @@ export default function ContactoPage() {
 
             {/* Email */}
             <a
-              href={`mailto:${siteConfig.contact?.email || "info@aventus.com"}`}
+              href={`mailto:${cmsContent.email || CONTACTO_DEFAULTS.email}`}
               className="bg-white border border-charcoal-100 rounded-lg p-8 text-center hover:shadow-lg transition-shadow duration-300"
             >
               <div className="w-16 h-16 bg-blue-50 rounded-full flex items-center justify-center mx-auto mb-4">
@@ -205,7 +252,7 @@ export default function ContactoPage() {
                 Email
               </h3>
               <p className="text-charcoal-600">
-                {siteConfig.contact?.email || "info@aventus.com"}
+                {cmsContent.email || CONTACTO_DEFAULTS.email}
               </p>
               <p className="text-sm text-charcoal-500 mt-1">
                 Respuesta en 24hs
@@ -339,7 +386,7 @@ export default function ContactoPage() {
                     <div>
                       <p className="font-medium text-charcoal-900">Dirección</p>
                       <p className="text-sm text-charcoal-600">
-                        {siteConfig.store.address}
+                        {cmsContent.address || siteConfig.store.address}
                       </p>
                     </div>
                   </div>
@@ -369,6 +416,16 @@ export default function ContactoPage() {
                     </div>
                   </div>
                 </div>
+                {cmsContent.mapsUrl && (
+                  <a
+                    href={cmsContent.mapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-block mt-4 text-sm text-gold-600 hover:text-gold-800"
+                  >
+                    Ver mapa / cómo llegar
+                  </a>
+                )}
               </div>
 
               {/* WhatsApp CTA */}
@@ -380,7 +437,7 @@ export default function ContactoPage() {
                   Escribinos por WhatsApp y te asesoramos al instante.
                 </p>
                 <a
-                  href={generateWhatsAppUrl(siteConfig.whatsapp.message)}
+                  href={whatsappUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn-gold inline-flex items-center gap-2"

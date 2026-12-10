@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Image from "next/image";
 import { useToast } from "@/context/ToastContext";
+import { useAuth } from "@/context/AuthContext";
 import { formatPrice } from "@/config/site";
 import {
   dbProducts,
@@ -23,6 +24,8 @@ type SortOption = "stock-desc" | "stock-asc" | "name-asc" | "name-desc" | "price
 
 export default function AdminProductosPage() {
   const { showToast } = useToast();
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
   const { confirm, dialog } = useConfirm();
   const searchParams = useSearchParams();
   const [products, setProducts] = useState<Product[]>([]);
@@ -48,19 +51,20 @@ export default function AdminProductosPage() {
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/admin/product-costs")
-      .then((r) => r.json())
-      .then((data) => {
-        if (!cancelled && data?.ok && data.costs) {
-          setCosts(data.costs as Record<string, number | null>);
-        }
-      })
-      .catch(() => {
-        // Backend local o sin sesión: el formulario sigue funcionando con el
-        // costo que ya tenga el producto en memoria.
-      });
-    // Umbral de stock bajo (`store_settings.low_stock_threshold`, default 5).
-    fetch("/api/admin/dashboard?section=alerts")
+    // Costos/márgenes exclusivos del administrador; empleados no los piden.
+    if (isAdmin) {
+      fetch("/api/admin/product-costs")
+        .then((r) => r.json())
+        .then((data) => {
+          if (!cancelled && data?.ok && data.costs) {
+            setCosts(data.costs as Record<string, number | null>);
+          }
+        })
+        .catch(() => {});
+    }
+    // Umbral de stock bajo accesible a admin + empleado; fuente única:
+    // `store_settings.low_stock_threshold`, default 5.
+    fetch("/api/admin/low-stock")
       .then((r) => r.json())
       .then((data) => {
         if (!cancelled && data?.ok && typeof data.lowStockThreshold === "number") {
@@ -71,7 +75,7 @@ export default function AdminProductosPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isAdmin]);
 
   const filteredProducts = useMemo(() => {
     let result = [...products];
@@ -523,6 +527,7 @@ export default function AdminProductosPage() {
           product={editingProduct}
           onSave={handleSave}
           onClose={() => setIsModalOpen(false)}
+          isAdmin={isAdmin}
         />
       )}
       {dialog}
@@ -534,10 +539,12 @@ function ProductFormModal({
   product,
   onSave,
   onClose,
+  isAdmin,
 }: {
   product: Product | null;
   onSave: (product: Product) => void;
   onClose: () => void;
+  isAdmin: boolean;
 }) {
   const categories = dbCategories.getAll();
   const genders = dbGenders.getAll();
@@ -625,17 +632,19 @@ function ProductFormModal({
             <textarea value={form.description || ""} onChange={(e) => setForm({ ...form, description: e.target.value })} rows={3} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500" />
           </div>
 
-          {/* Price, cost & Stock */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          {/* Price, cost & Stock. Costo exclusivo del administrador. */}
+          <div className={`grid grid-cols-2 ${isAdmin ? "md:grid-cols-4" : "md:grid-cols-3"} gap-4`}>
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Precio *</label>
               <input type="number" min="0" required value={form.price || 0} onChange={(e) => setForm({ ...form, price: Number(e.target.value) })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500" />
             </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Costo de adquisición / costo de compra (opcional)</label>
-              <input type="number" min="0" value={form.cost ?? ""} onChange={(e) => setForm({ ...form, cost: e.target.value === "" ? null : Number(e.target.value) })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500" placeholder="Costo de adquisición" />
-              <p className="text-[10px] text-gray-400 mt-1">En pesos. Para calcular rentabilidad y margen.</p>
-            </div>
+            {isAdmin && (
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Costo de adquisición / costo de compra (opcional)</label>
+                <input type="number" min="0" value={form.cost ?? ""} onChange={(e) => setForm({ ...form, cost: e.target.value === "" ? null : Number(e.target.value) })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500" placeholder="Costo de adquisición" />
+                <p className="text-[10px] text-gray-400 mt-1">En pesos. Para calcular margen de ganancia.</p>
+              </div>
+            )}
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Precio anterior</label>
               <input type="number" min="0" value={form.previousPrice || ""} onChange={(e) => setForm({ ...form, previousPrice: e.target.value ? Number(e.target.value) : undefined })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500" />

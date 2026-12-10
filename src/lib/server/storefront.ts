@@ -92,31 +92,20 @@ export async function getStorefront(): Promise<Storefront> {
   try {
     const catalog = await fetchCatalog();
 
-    // Colección vacía → semilla de ESA colección (no de todas).
-    const remoteSections = (catalog.homeSections ?? []).filter(
-      (section) => section.isActive
-    );
+    // Fetch exitoso + colección vacía ⇒ home/catálogo realmente vacío; sólo
+    // el `catch` (Supabase no disponible) usa semilla. No reinsertar Tomi.
+    const remoteSectionsAll = catalog.homeSections ?? [];
+    const remoteSections = remoteSectionsAll.filter((section) => section.isActive);
     const remoteBanners = catalog.banners ?? [];
     const remoteGenders = catalog.genders.filter((g) => g.isActive);
 
     return {
-      products:
-        catalog.products.length > 0 ? catalog.products : seedProducts,
-      brands: catalog.brands.length > 0 ? catalog.brands : seedBrands,
-      categories:
-        catalog.categories.length > 0
-          ? catalog.categories.filter((c) => c.isActive).sort(byOrder)
-          : seedCategories.filter((c) => c.isActive).sort(byOrder),
-      genders:
-        remoteGenders.length > 0 ? remoteGenders : seedGenders,
-      sections:
-        remoteSections.length > 0
-          ? remoteSections.sort((a, b) => a.order - b.order)
-          : activeSections(seedHomeSections),
-      banners:
-        remoteBanners.length > 0
-          ? [...remoteBanners].sort(byOrder)
-          : [...seedBanners].sort(byOrder),
+      products: catalog.products,
+      brands: catalog.brands,
+      categories: catalog.categories.filter((c) => c.isActive).sort(byOrder),
+      genders: remoteGenders,
+      sections: remoteSections.sort((a, b) => a.order - b.order),
+      banners: [...remoteBanners].sort(byOrder),
       source: "supabase",
     };
   } catch (error) {

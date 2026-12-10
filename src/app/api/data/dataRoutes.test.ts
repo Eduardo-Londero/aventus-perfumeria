@@ -18,6 +18,23 @@ const serviceMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/server/catalogWriteService", () => serviceMock);
 
+vi.mock("@/lib/server/auditService", () => ({
+  recordAudit: vi.fn(async () => undefined),
+  requestIp: vi.fn(() => null),
+}));
+
+vi.mock("@/lib/server/supabaseAdmin", () => ({
+  getSupabaseAdmin: () => ({
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => ({ data: null }),
+        }),
+      }),
+    }),
+  }),
+}));
+
 type RouteModules = typeof import("@/app/api/data/[entity]/route");
 type ItemRouteModules = typeof import("@/app/api/data/[entity]/[id]/route");
 
@@ -166,7 +183,7 @@ describe("POST /api/data/[entity]", () => {
       entity: "brands",
       id: "nike",
     });
-    expect(serviceMock.createEntity).toHaveBeenCalledWith("brands", payload);
+    expect(serviceMock.createEntity).toHaveBeenCalledWith("brands", payload, "admin");
   });
 
   it("400 cuando el servicio valida mal el payload", async () => {
@@ -229,7 +246,8 @@ describe("PATCH y DELETE /api/data/[entity]/[id]", () => {
     expect(serviceMock.updateEntity).toHaveBeenCalledWith(
       "brands",
       "nike",
-      payload
+      payload,
+      "admin"
     );
   });
 

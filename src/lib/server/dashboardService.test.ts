@@ -779,10 +779,10 @@ describe("getProfitability", () => {
     expect(p.ordersWithoutCost).toBe(2);
   });
 
-  it("usa el costo ACTUAL del producto cuando el ítem no tiene snapshot", async () => {
-    // Caso real: pedidos anteriores a la migración 0014 tienen
-    // `order_items.cost_cents` en NULL; al cargar los costos en el catálogo
-    // el cuadro DEBE actualizarse con `products.cost_cents`.
+  it("marca incompleto cuando el ítem no tiene snapshot; NO usa costo actual", async () => {
+    // Regla Margen de ganancia (checklist 13.4): los pedidos sin snapshot
+    // histórico no se rellenan con `products.cost_cents`. Products.p1 tiene
+    // costo vigente 60000, pero el pedido queda INCOMPLETO, no se inventa.
     h.state.db.orders = [
       order({
         id: "o20",
@@ -794,7 +794,7 @@ describe("getProfitability", () => {
         subtotalCents: 100000,
         items: [
           item({
-            productId: "p1", // products.cost_cents = 60000
+            productId: "p1",
             name: "Aventus",
             brand: "Creed",
             quantity: 1,
@@ -807,14 +807,15 @@ describe("getProfitability", () => {
 
     const p = await getProfitability(FROM, TO);
 
-    expect(p.hasCostData).toBe(true);
-    expect(p.ordersWithCost).toBe(1);
-    expect(p.ordersWithoutCost).toBe(0);
-    expect(p.unitsCostUnknown).toBe(0);
-    expect(p.revenue).toBe(1000); // $1000 (pesos, no centavos)
-    expect(p.cost).toBe(600); // costo del catálogo ($600), no 0
-    expect(p.grossProfit).toBe(400);
-    expect(p.margin).toBeCloseTo(40, 1);
+    expect(p.hasCostData).toBe(false);
+    expect(p.ordersWithCost).toBe(0);
+    expect(p.ordersWithoutCost).toBe(1);
+    expect(p.unitsCostUnknown).toBe(1);
+    expect(p.revenue).toBe(0);
+    expect(p.cost).toBe(0);
+    expect(p.grossProfit).toBe(0);
+    expect(p.margin).toBe(0);
+    expect(p.incomplete).toBe(true);
   });
 
   it("sigue excluyendo el pedido si NI el ítem NI el producto tienen costo", async () => {

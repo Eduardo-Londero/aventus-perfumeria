@@ -93,6 +93,22 @@ export default function AdminConfiguracionPage() {
     shippingCost: siteConfig.shipping.defaultCost.toString(),
   });
 
+  // Cargar valores de envío guardados en este navegador.
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("aventus-shipping-config");
+      if (!raw) return;
+      const saved = JSON.parse(raw) as { freeThreshold?: number; defaultCost?: number };
+      setConfig((prev) => ({
+        ...prev,
+        ...(typeof saved.freeThreshold === "number" ? { freeShipping: saved.freeThreshold.toString() } : {}),
+        ...(typeof saved.defaultCost === "number" ? { shippingCost: saved.defaultCost.toString() } : {}),
+      }));
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const handleSave = () => {
     // Persistir la configuración de envíos en localStorage para que el motor
     // de precios (src/lib/pricing.ts) y el checkout la tomen de inmediato.
@@ -412,11 +428,14 @@ export default function AdminConfiguracionPage() {
           </div>
         </div>
 
+        <p className="text-xs text-gray-500">
+          Este botón guarda <strong>solo envíos</strong>. Contenido de Nosotros y Contacto se administra en sus pantallas; no hay ajustes fantasma.
+        </p>
         <button
           onClick={handleSave}
           className="px-6 py-3 bg-gold-600 text-white font-medium rounded-lg hover:bg-gold-700 transition-colors"
         >
-          Guardar configuración
+          Guardar envíos
         </button>
       </div>
     </div>

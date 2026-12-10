@@ -328,6 +328,20 @@ interface Profitability {
   unitsCostUnknown: number;
 }
 
+interface ProductMarginRow {
+  productId: string;
+  name: string;
+  unitsSold: number;
+  salePrice: number;
+  unitCost: number | null;
+  grossProfitPerUnit: number | null;
+  marginPct: number | null;
+  revenue: number;
+  cost: number | null;
+  grossProfit: number | null;
+  incomplete: boolean;
+}
+
 export default function AdminDashboard() {
   const { user } = useAuth();
   const { showToast } = useToast();
@@ -376,6 +390,7 @@ export default function AdminDashboard() {
   const [alerts, setAlerts] = useState<Alerts | null>(null);
   const [profitability, setProfitability] = useState<Profitability | null>(null);
   const [profitabilityLoading, setProfitabilityLoading] = useState(true);
+  const [productMargin, setProductMargin] = useState<ProductMarginRow[]>([]);
   const [loading, setLoading] = useState(true);
 
   const range = useMemo(() => computeRange(preset, customFrom, customTo), [preset, customFrom, customTo]);
@@ -499,10 +514,16 @@ export default function AdminDashboard() {
   const loadProfitability = useCallback(async () => {
     setProfitabilityLoading(true);
     try {
-      const data = await fetchJson(
-        `/api/admin/dashboard?section=profitability&from=${encodeURIComponent(profitabilityRange.from)}&to=${encodeURIComponent(profitabilityRange.to)}`
-      );
+      const [data, marginData] = await Promise.all([
+        fetchJson(
+          `/api/admin/dashboard?section=profitability&from=${encodeURIComponent(profitabilityRange.from)}&to=${encodeURIComponent(profitabilityRange.to)}`
+        ),
+        fetchJson(
+          `/api/admin/dashboard?section=margin&from=${encodeURIComponent(profitabilityRange.from)}&to=${encodeURIComponent(profitabilityRange.to)}`
+        ),
+      ]);
       if (data.ok) setProfitability(data);
+      if (marginData.ok) setProductMargin(Array.isArray(marginData.data) ? marginData.data : []);
     } catch {
       showToast("No se pudo cargar la margen de ganancia", "error");
     } finally {
@@ -1511,6 +1532,49 @@ export default function AdminDashboard() {
               <span className="font-medium">Ganancia bruta</span> = facturación − costo de adquisición histórico. No es ganancia neta: no se descuentan gastos operativos, impuestos ni comisiones (no hay datos registrados).
             </p>
           </>
+        )}
+
+        {!profitabilityLoading && (
+          <div className="mt-8">
+            <h4 className="font-semibold text-gray-900 mb-3">Margen por producto vendido</h4>
+            {productMargin.length === 0 ? (
+              <p className="text-sm text-gray-500">No hay productos vendidos en el período.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[900px] text-sm">
+                  <thead className="text-left text-gray-500 bg-gray-50">
+                    <tr>
+                      <th className="px-3 py-2">Producto</th>
+                      <th className="px-3 py-2">Unidades</th>
+                      <th className="px-3 py-2">Precio venta</th>
+                      <th className="px-3 py-2">Costo</th>
+                      <th className="px-3 py-2">Ganancia / unidad</th>
+                      <th className="px-3 py-2">Margen %</th>
+                      <th className="px-3 py-2">Estado</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {productMargin.map((row) => (
+                      <tr key={row.productId}>
+                        <td className="px-3 py-2 font-medium text-gray-900">{row.name}</td>
+                        <td className="px-3 py-2">{row.unitsSold}</td>
+                        <td className="px-3 py-2">{formatPrice(row.salePrice)}</td>
+                        <td className="px-3 py-2">{row.unitCost == null ? "—" : formatPrice(row.unitCost)}</td>
+                        <td className="px-3 py-2">{row.grossProfitPerUnit == null ? "—" : formatPrice(row.grossProfitPerUnit)}</td>
+                        <td className="px-3 py-2">{row.marginPct == null ? "—" : `${row.marginPct.toFixed(1)}%`}</td>
+                        <td className="px-3 py-2">
+                          {row.incomplete ? <span className="text-amber-700">Incompleto</span> : <span className="text-green-600">Completo</span>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p className="text-[10px] text-gray-400 mt-2">
+              Ganancia bruta = precio − costo; margen % = ganancia / precio × 100. Sin snapshot histórico se marca incompleto; no se usa el costo actual.
+            </p>
+          </div>
         )}
       </div>
     </div>

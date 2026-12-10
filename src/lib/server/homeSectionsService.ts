@@ -16,6 +16,8 @@
 
 import { homeSectionToRow } from "@/lib/server/catalogWriteService";
 import { replaceCollectionRows } from "@/lib/server/collectionReplaceService";
+import { releaseUnreferencedMedia } from "@/lib/server/mediaService";
+import { getSupabaseAdmin } from "@/lib/server/supabaseAdmin";
 import type { HomeSectionRow } from "@/lib/homeSectionsMigration";
 
 /** Tope generoso: el home tiene 10 secciones conocidas. */
@@ -25,7 +27,22 @@ const MAX_SECTIONS = 50;
 export async function replaceHomeSections(
   body: unknown
 ): Promise<{ count: number }> {
-  return replaceCollectionRows<HomeSectionRow>(body, {
+  // Conservar referencias anteriores para liberar archivos que ya no se usan.
+  const previousImages: string[] = [];
+  try {
+    const { data } = await getSupabaseAdmin().from("home_sections").select("content");
+    const collect = (value: unknown): void => {
+      if (typeof value === "string") {
+        if (value.includes("/storage/v1/object/public/")) previousImages.push(value);
+      } else if (Array.isArray(value)) value.forEach(collect);
+      else if (value && typeof value === "object") Object.values(value as object).forEach(collect);
+    };
+    (data ?? []).forEach((row: { content?: unknown }) => collect(row.content));
+  } catch {
+    // Si no se pueden leer anteriores no se arriesga borrar nada.
+  }
+
+  const result = await replaceCollectionRows<HomeSectionRow>(body, {
     table: "home_sections",
     noun: "secciones del home",
     listField: "sections",
@@ -34,4 +51,7 @@ export async function replaceHomeSections(
     describeDuplicate: (id) =>
       `La sección "${id}" aparece más de una vez en la lista.`,
   });
+
+  if (previousImages.length > 0) await releaseUnreferencedMedia(previousImages);
+  return result;
 }

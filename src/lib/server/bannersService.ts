@@ -14,6 +14,8 @@
 
 import { bannerToRow } from "@/lib/server/catalogWriteService";
 import { replaceCollectionRows } from "@/lib/server/collectionReplaceService";
+import { releaseUnreferencedMedia } from "@/lib/server/mediaService";
+import { getSupabaseAdmin } from "@/lib/server/supabaseAdmin";
 
 /** Tope generoso: son banners de portada, no un catálogo. */
 const MAX_BANNERS = 30;
@@ -22,7 +24,17 @@ const MAX_BANNERS = 30;
 export async function replaceBanners(
   body: unknown
 ): Promise<{ count: number }> {
-  return replaceCollectionRows(body, {
+  const previousImages: string[] = [];
+  try {
+    const { data } = await getSupabaseAdmin().from("banners").select("image");
+    for (const row of data ?? []) {
+      if (typeof row.image === "string" && row.image.trim()) previousImages.push(row.image);
+    }
+  } catch {
+    // No borrar si no se puede verificar qué había antes.
+  }
+
+  const result = await replaceCollectionRows(body, {
     table: "banners",
     noun: "banners",
     listField: "banners",
@@ -30,4 +42,7 @@ export async function replaceBanners(
     mapRow: bannerToRow,
     describeDuplicate: (id) => `El banner "${id}" aparece más de una vez en la lista.`,
   });
+
+  if (previousImages.length > 0) await releaseUnreferencedMedia(previousImages);
+  return result;
 }

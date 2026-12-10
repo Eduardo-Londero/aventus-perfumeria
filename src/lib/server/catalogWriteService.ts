@@ -39,6 +39,7 @@ import {
 import { isBannerType } from "@/lib/banners";
 import { isHomeSectionType, type HomeSectionRow } from "@/lib/homeSectionsMigration";
 import { getSupabaseAdmin } from "@/lib/server/supabaseAdmin";
+import { releaseUnreferencedMedia } from "@/lib/server/mediaService";
 import {
   ConflictError,
   InvalidBodyError,
@@ -592,6 +593,15 @@ export async function updateEntity(
       delete updatePayload.cost_cents; // el empleado no puede tocar costos
     }
 
+    const previousProduct = await admin
+      .from("products")
+      .select("images")
+      .eq("id", id)
+      .maybeSingle();
+    const previousImages: string[] = Array.isArray(previousProduct.data?.images)
+      ? (previousProduct.data.images as string[])
+      : [];
+
     const updated = await admin
       .from("products")
       .update(updatePayload)
@@ -656,6 +666,10 @@ export async function updateEntity(
       }
     }
 
+    const retainedImages = Array.isArray(row.images) ? row.images : [];
+    const removedImages = previousImages.filter((url) => !retainedImages.includes(url));
+    if (removedImages.length > 0) await releaseUnreferencedMedia(removedImages);
+
     return { id };
   }
 
@@ -666,7 +680,15 @@ export async function updateEntity(
         `El ID del cuerpo ("${row.id}") no coincide con el de la URL ("${id}").`
       );
     }
-    const { data, error } = await getSupabaseAdmin()
+    const admin = getSupabaseAdmin();
+    const previousCategory = await admin
+      .from("categories")
+      .select("image_url")
+      .eq("id", id)
+      .maybeSingle();
+    const previousImage = previousCategory.data?.image_url ?? null;
+
+    const { data, error } = await admin
       .from("categories")
       .update(row)
       .eq("id", id)
@@ -674,6 +696,9 @@ export async function updateEntity(
     if (error) throw mapPostgrestError(error, { entity, action: "update" });
     if (!data || data.length === 0) {
       throw new NotFoundError(`No existe una categoría con ID "${id}".`);
+    }
+    if (previousImage && previousImage !== row.image_url) {
+      await releaseUnreferencedMedia([previousImage]);
     }
     return { id };
   }
@@ -685,7 +710,15 @@ export async function updateEntity(
         `El ID del cuerpo ("${row.id}") no coincide con el de la URL ("${id}").`
       );
     }
-    const { data, error } = await getSupabaseAdmin()
+    const admin = getSupabaseAdmin();
+    const previousBrand = await admin
+      .from("brands")
+      .select("image_url")
+      .eq("id", id)
+      .maybeSingle();
+    const previousImage = previousBrand.data?.image_url ?? null;
+
+    const { data, error } = await admin
       .from("brands")
       .update(row)
       .eq("id", id)
@@ -693,6 +726,9 @@ export async function updateEntity(
     if (error) throw mapPostgrestError(error, { entity, action: "update" });
     if (!data || data.length === 0) {
       throw new NotFoundError(`No existe una marca con ID "${id}".`);
+    }
+    if (previousImage && previousImage !== row.image_url) {
+      await releaseUnreferencedMedia([previousImage]);
     }
     return { id };
   }
@@ -704,7 +740,22 @@ export async function updateEntity(
         `El ID del cuerpo ("${row.id}") no coincide con el de la URL ("${id}").`
       );
     }
-    const { data, error } = await getSupabaseAdmin()
+    const admin = getSupabaseAdmin();
+    const previousSection = await admin
+      .from("home_sections")
+      .select("content")
+      .eq("id", id)
+      .maybeSingle();
+    const previousImages: string[] = [];
+    const collect = (value: unknown): void => {
+      if (typeof value === "string" && value.includes("/storage/v1/object/public/")) {
+        previousImages.push(value);
+      } else if (Array.isArray(value)) value.forEach(collect);
+      else if (value && typeof value === "object") Object.values(value as object).forEach(collect);
+    };
+    collect(previousSection.data?.content ?? null);
+
+    const { data, error } = await admin
       .from("home_sections")
       .update(row)
       .eq("id", id)
@@ -713,6 +764,7 @@ export async function updateEntity(
     if (!data || data.length === 0) {
       throw new NotFoundError(`No existe una sección del home con ID "${id}".`);
     }
+    if (previousImages.length > 0) await releaseUnreferencedMedia(previousImages);
     return { id };
   }
 
@@ -723,7 +775,15 @@ export async function updateEntity(
         `El ID del cuerpo ("${row.id}") no coincide con el de la URL ("${id}").`
       );
     }
-    const { data, error } = await getSupabaseAdmin()
+    const admin = getSupabaseAdmin();
+    const previousBanner = await admin
+      .from("banners")
+      .select("image")
+      .eq("id", id)
+      .maybeSingle();
+    const previousImage = previousBanner.data?.image ?? null;
+
+    const { data, error } = await admin
       .from("banners")
       .update(row)
       .eq("id", id)
@@ -731,6 +791,9 @@ export async function updateEntity(
     if (error) throw mapPostgrestError(error, { entity, action: "update" });
     if (!data || data.length === 0) {
       throw new NotFoundError(`No existe un banner con ID "${id}".`);
+    }
+    if (previousImage && previousImage !== row.image) {
+      await releaseUnreferencedMedia([previousImage]);
     }
     return { id };
   }
@@ -784,16 +847,52 @@ export async function deleteEntity(
       .from("products")
       .delete()
       .eq("id", id)
-      .select("id");
+      .select("id, images");
     if (error) throw mapPostgrestError(error, { entity, action: "delete" });
     if (!data || data.length === 0) {
       throw new NotFoundError(`No existe un producto con ID "${id}".`);
     }
+    const removedImages = Array.isArray((data[0] as { images?: unknown }).images)
+      ? ((data[0] as { images: string[] }).images)
+      : [];
+    if (removedImages.length > 0) await releaseUnreferencedMedia(removedImages);
     return { id };
   }
 
   const table = entity;
-  const { data, error } = await getSupabaseAdmin()
+  const admin = getSupabaseAdmin();
+  let previousMediaUrls: string[] = [];
+
+  if (entity === "categories" || entity === "brands") {
+    const { data: current } = await admin
+      .from(table)
+      .select("image_url")
+      .eq("id", id)
+      .maybeSingle();
+    if (current?.image_url) previousMediaUrls.push(current.image_url);
+  } else if (entity === "banners") {
+    const { data: current } = await admin
+      .from("banners")
+      .select("image")
+      .eq("id", id)
+      .maybeSingle();
+    if (current?.image) previousMediaUrls.push(current.image);
+  } else if (entity === "home_sections") {
+    const { data: current } = await admin
+      .from("home_sections")
+      .select("content")
+      .eq("id", id)
+      .maybeSingle();
+    const collect = (value: unknown): void => {
+      if (typeof value === "string" && value.includes("/storage/v1/object/public/")) {
+        previousMediaUrls.push(value);
+      } else if (Array.isArray(value)) value.forEach(collect);
+      else if (value && typeof value === "object") Object.values(value as object).forEach(collect);
+    };
+    collect(current?.content ?? null);
+  }
+
+  const { data, error } = await admin
     .from(table)
     .delete()
     .eq("id", id)
@@ -817,6 +916,7 @@ export async function deleteEntity(
       } con ID "${id}".`
     );
   }
+  if (previousMediaUrls.length > 0) await releaseUnreferencedMedia(previousMediaUrls);
   return { id };
 }
 

@@ -17,7 +17,7 @@ import {
 } from "@/lib/db";
 import { useCatalogSync } from "@/hooks/useCatalogSync";
 import { useConfirm } from "@/hooks/useConfirm";
-import ImageField from "@/components/ui/ImageField";
+import ImageGalleryField from "@/components/ui/ImageGalleryField";
 
 type StockFilter = "all" | "out" | "low" | "available" | "high";
 type SortOption = "stock-desc" | "stock-asc" | "name-asc" | "name-desc" | "price-asc" | "price-desc" | "newest";
@@ -209,6 +209,26 @@ export default function AdminProductosPage() {
     setIsModalOpen(true);
   };
 
+  const saveLowStockThreshold = async (value: number) => {
+    if (!Number.isInteger(value) || value < 0) {
+      showToast("El umbral debe ser un número entero mayor o igual a 0.", "error");
+      return;
+    }
+    try {
+      const res = await fetch("/api/admin/low-stock", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lowStockThreshold: value }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.message || "No se pudo guardar el umbral.");
+      setLowStockThreshold(value);
+      showToast("Umbral de stock bajo guardado.", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "No se pudo guardar el umbral.", "error");
+    }
+  };
+
   const handleSave = (product: Product) => {
     try {
       let savedId: string;
@@ -315,7 +335,7 @@ export default function AdminProductosPage() {
             >
               <option value="all">Todos</option>
               <option value="out">Sin stock</option>
-              <option value="low">Stock bajo</option>
+              <option value="low">Stock bajo • {lowStockThreshold}</option>
               <option value="available">Con stock</option>
               <option value="high">Stock alto (&gt;10)</option>
             </select>
@@ -413,6 +433,28 @@ export default function AdminProductosPage() {
           </div>
         </div>
       </div>
+
+      {isAdmin && (
+        <div className="mb-4 bg-white rounded-xl border border-gray-200 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-gray-900">Umbral de stock bajo</h3>
+            <p className="text-xs text-gray-500 mt-1">Productos con stock entre 1 y este valor aparecen como stock bajo.</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min="0"
+              step="1"
+              value={lowStockThreshold}
+              onChange={(e) => setLowStockThreshold(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+              className="w-24 px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            />
+            <button onClick={() => void saveLowStockThreshold(lowStockThreshold)} className="px-3 py-2 border rounded-lg text-sm hover:bg-gray-50">
+              Guardar
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Products Table */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
@@ -562,7 +604,7 @@ function ProductFormModal({
       concentration: "Eau de Parfum",
       olfactoryFamily: "",
       stock: 0,
-      images: ["https://images.unsplash.com/photo-1541643600914-78b084683601?w=800&q=80"],
+      images: [],
       notes: { top: [], heart: [], base: [] },
       slug: "",
       isActive: true,
@@ -701,17 +743,16 @@ function ProductFormModal({
             </div>
           </div>
 
-          {/* Image */}
-          <div>
-            <ImageField
-              label="Imagen principal"
-              value={form.images?.[0] || ""}
-              onChange={(v) => setForm({ ...form, images: [v, ...(form.images || []).slice(1)] })}
-              recommended={{ width: 1200, height: 1600 }}
-              maxWidth={1200}
-              hint="Se ve vertical 3:4 en la tarjeta del catálogo y en la ficha del producto. Fondo blanco, producto centrado."
-            />
-          </div>
+          {/* Image gallery */}
+          <ImageGalleryField
+            label="Fotografías del producto"
+            value={Array.isArray(form.images) ? form.images : []}
+            onChange={(images) => setForm({ ...form, images })}
+            recommended={{ width: 1200, height: 1600 }}
+            maxWidth={1200}
+            maxItems={20}
+            hint="La primera es la principal. Podés subir varias, agregar URLs, quitar y reordenar. Se ve vertical 3:4 en catálogo/ficha; fondo blanco, producto centrado."
+          />
 
           {/* Flags */}
           <div className="flex gap-6">

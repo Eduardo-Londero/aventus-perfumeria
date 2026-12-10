@@ -459,47 +459,35 @@ export default function AdminBannersPage() {
                     Destino del botón
                   </label>
                   <select
-                    value={customLink ? CUSTOM_BANNER_DESTINATION : (form.buttonLink || "" || CUSTOM_BANNER_DESTINATION)}
+                    value={destinationSelectValue}
                     onChange={(e) => handleDestinationChange(e.target.value)}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
                   >
-                    <option value={CUSTOM_BANNER_DESTINATION} disabled>
-                      --- Seleccionar destino ---</option>
-                    {MAIN_DESTINATIONS.map((destination) => (
-                      <option
-                        key={destination.value}
-                        value={destination.value}
-                        selected={form.buttonLink === destination.value}
-                      >
-                        {destination.label}
-                      </option>
+                    <option value="" disabled>
+                      --- Seleccionar destino ---
+                    </option>
+                    {destinationGroups.map((group) => (
+                      <optgroup key={group.group} label={group.label}>
+                        {group.items.map((destination) => (
+                          <option
+                            key={destination.value}
+                            value={destination.value}
+                          >
+                            {destination.label}
+                          </option>
+                        ))}
+                      </optgroup>
                     ))}
-                    {destinationGroups.flatMap((group) =>
-                      group.items.map((destination) => (
-                        <option
-                          key={destination.value}
-                          value={destination.value}
-                          selected={form.buttonLink === destination.value}
-                        >
-                          {destination.label}
-                        </option>
-                      ))
-                    )}
-                    {formDestinationIsKnown
-                      ? null
-                      : (
-                        <option
-                          value={form.buttonLink}
-                          className="text-gray-500"
-                        >
-                          (Personalizado: {form.buttonLink})
-                        </option>
-                      )}
+                    <optgroup label="Otro">
+                      <option value={CUSTOM_BANNER_DESTINATION}>
+                        Personalizado…
+                      </option>
+                    </optgroup>
                   </select>
                 </div>
               </div>
 
-              {customLink && (
+              {isCustomDestination && (
                 <div className="mt-3 p-3 bg-gray-50 rounded-lg text-sm text-gray-700">
                   <p className="font-medium mb-1">Ruta personalizada</p>
                   <p className="text-xs">
@@ -541,7 +529,7 @@ export default function AdminBannersPage() {
                   </select>
                   {form.type && (
                     <p className="mt-1 text-xs text-gray-500">
-                      {BANNER_TYPE_DESCRIPTIONS[form.type as BannerType]}
+                      {BANNER_TYPE_DESCRIPTIONS[form.type]}
                     </p>
                   )}
                 </div>

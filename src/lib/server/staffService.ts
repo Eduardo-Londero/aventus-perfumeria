@@ -121,6 +121,7 @@ export interface EmployeeRow {
   is_active: boolean;
   created_at: string;
   last_login_at: string | null;
+  session_version?: number;
 }
 
 export function employeeDisplayName(row: EmployeeRow): string {
@@ -134,7 +135,7 @@ export async function getEmployeeById(id: string): Promise<EmployeeRow | null> {
   const { data, error } = await admin
     .from("profiles")
     .select(
-      "id, username, first_name, last_name, full_name, phone, document, is_active, created_at, last_login_at"
+      "id, username, first_name, last_name, full_name, phone, document, is_active, created_at, last_login_at, session_version"
     )
     .eq("id", id)
     .eq("role", "employee")

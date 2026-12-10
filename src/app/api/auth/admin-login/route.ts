@@ -200,7 +200,7 @@ export async function POST(req: NextRequest) {
     const { data: profileData, error } = await admin
       .from("profiles")
       .select(
-        "id, username, first_name, last_name, full_name, phone, is_active, created_at"
+        "id, username, first_name, last_name, full_name, phone, is_active, created_at, session_version"
       )
       .eq("role", "employee")
       .eq("is_active", true)
@@ -229,6 +229,10 @@ export async function POST(req: NextRequest) {
       sub: profile.id,
       role: "employee",
       name,
+      sessionVersion:
+        typeof (profile as { session_version?: number }).session_version === "number"
+          ? (profile as { session_version: number }).session_version
+          : 1,
       exp: Math.floor(Date.now() / 1000) + ADMIN_SESSION_TTL_SECONDS,
     });
 

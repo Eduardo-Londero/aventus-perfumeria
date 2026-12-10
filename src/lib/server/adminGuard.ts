@@ -42,11 +42,16 @@ async function employeeIsActive(payload: AdminSessionPayload): Promise<boolean> 
     const admin = getSupabaseAdmin();
     const { data, error } = await admin
       .from("profiles")
-      .select("id, role, is_active")
+      .select("id, role, is_active, session_version")
       .eq("id", payload.sub)
       .maybeSingle();
     if (error) return false;
-    return data?.role === "employee" && data?.is_active === true;
+    if (data?.role !== "employee" || data?.is_active !== true) return false;
+    const currentSessionVersion =
+      typeof data.session_version === "number" ? data.session_version : 1;
+    const tokenSessionVersion =
+      typeof payload.sessionVersion === "number" ? payload.sessionVersion : 1;
+    return currentSessionVersion === tokenSessionVersion;
   } catch (error) {
     // Si no se puede verificar (configuración/red), se falla cerrado.
     if (!(error instanceof ConfigError) && typeof console !== "undefined") {

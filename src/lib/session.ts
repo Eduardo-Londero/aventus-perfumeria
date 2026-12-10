@@ -26,6 +26,8 @@ export interface AdminSessionPayload {
   role: StaffRole;
   /** Nombre visible para la UI (no es autoridad). */
   name?: string;
+  /** Versión de sesión del empleado; si cambia, invalida cookies anteriores. */
+  sessionVersion?: number;
   /** Expiración en epoch seconds (UTC). */
   exp: number;
 }
@@ -126,6 +128,9 @@ export async function signAdminSession(
     sub: payload.sub,
     role,
     ...(payload.name ? { name: payload.name } : {}),
+    ...(payload.sessionVersion !== undefined
+      ? { sessionVersion: payload.sessionVersion }
+      : {}),
     exp: payload.exp,
   };
   const encoded = base64UrlEncodeText(JSON.stringify(body));
@@ -173,6 +178,11 @@ export async function verifyAdminSession(token: string | null | undefined): Prom
     role: candidate.role,
     ...(typeof candidate.name === "string" && candidate.name.trim()
       ? { name: candidate.name.trim() }
+      : {}),
+    ...(typeof candidate.sessionVersion === "number" &&
+      Number.isInteger(candidate.sessionVersion) &&
+      candidate.sessionVersion >= 1
+      ? { sessionVersion: candidate.sessionVersion }
       : {}),
     exp: candidate.exp,
   };

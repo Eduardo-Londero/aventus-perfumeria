@@ -55,6 +55,12 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
     }
 
     const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    const passwordWillChange =
+      body.password !== undefined && body.password !== null && body.password !== "";
+    const activeStateWillChange = typeof body.is_active === "boolean";
+    if (passwordWillChange || activeStateWillChange) {
+      updates.session_version = (beforeEmployee.session_version ?? 1) + 1;
+    }
 
     if ("first_name" in body || "firstName" in body) {
       updates.first_name = optionalText(body.first_name ?? body.firstName);
@@ -104,7 +110,7 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
 
     // Cambio de contraseña opcional. La contraseña NO vive en profiles ni en
     // auditoría; se actualiza en Supabase Auth.
-    if (body.password !== undefined && body.password !== null && body.password !== "") {
+    if (passwordWillChange) {
       const password = validateEmployeePassword(body.password);
       const { error: passwordError } = await admin.auth.admin.updateUserById(id, {
         password,

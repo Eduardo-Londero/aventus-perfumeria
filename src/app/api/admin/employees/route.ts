@@ -174,6 +174,7 @@ export async function POST(req: NextRequest) {
         document,
         phone,
         is_active: true,
+        created_by: /^[0-9a-f-]{36}$/i.test(guard.sub) ? guard.sub : null,
         updated_at: new Date().toISOString(),
       })
       .eq("id", createdUser.id);

@@ -186,6 +186,9 @@ export default function AdminConfiguracionPage() {
         {/* Información general */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
           <h2 className="text-lg font-semibold text-gray-900 mb-4">Información general</h2>
+          <p className="text-xs text-amber-700 mb-3">
+            Campos informativos por ahora no persistidos. El botón de esta pantalla guarda solo envíos. No se marca como guardado.
+          </p>
           <div className="space-y-4">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Nombre del local</label>
@@ -193,7 +196,9 @@ export default function AdminConfiguracionPage() {
                 type="text"
                 value={config.storeName}
                 onChange={(e) => setConfig({ ...config, storeName: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
+                disabled
+                title="No persistido aquí. No se guarda con este botón."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
               />
             </div>
             <div>
@@ -202,7 +207,9 @@ export default function AdminConfiguracionPage() {
                 type="text"
                 value={config.tagline}
                 onChange={(e) => setConfig({ ...config, tagline: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
+                disabled
+                title="No persistido aquí. No se guarda con este botón."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
               />
             </div>
             <div>
@@ -211,7 +218,9 @@ export default function AdminConfiguracionPage() {
                 value={config.description}
                 onChange={(e) => setConfig({ ...config, description: e.target.value })}
                 rows={3}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
+                disabled
+                title="No persistido aquí. No se guarda con este botón."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
               />
             </div>
           </div>
@@ -220,6 +229,9 @@ export default function AdminConfiguracionPage() {
         {/* Contacto */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
           <h2 className="text-lg font-semibold text-gray-900 mb-4">Contacto</h2>
+          <p className="text-xs text-amber-700 mb-3">
+            Estos campos no se guardan aquí. Usá <strong>Contacto</strong> para los datos públicos reales; otros canales requieren conexión explícita.
+          </p>
           <div className="space-y-4">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">
@@ -229,11 +241,13 @@ export default function AdminConfiguracionPage() {
                 type="email"
                 value={config.contactEmail}
                 onChange={(e) => setConfig({ ...config, contactEmail: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
+                disabled
+                title="No persistido aquí. Usá /admin/contacto para editar el contenido público de Contacto."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
                 placeholder="consultas@aventus.com"
               />
               <p className="text-xs text-gray-500 mt-1">
-                Las consultas enviadas desde el formulario de contacto serán dirigidas a este correo.
+                No conectado por aquí. El destino real de consultas se administra en Contacto / `page_content_contacto`.
               </p>
             </div>
             <div>
@@ -244,7 +258,9 @@ export default function AdminConfiguracionPage() {
                 type="text"
                 value={config.senderName}
                 onChange={(e) => setConfig({ ...config, senderName: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
+                disabled
+                title="No persistido aquí."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
               />
             </div>
             <div>
@@ -255,7 +271,9 @@ export default function AdminConfiguracionPage() {
                 type="text"
                 value={config.emailSubject}
                 onChange={(e) => setConfig({ ...config, emailSubject: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
+                disabled
+                title="No persistido aquí."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
               />
             </div>
           </div>
@@ -266,7 +284,9 @@ export default function AdminConfiguracionPage() {
                 type="text"
                 value={config.whatsapp}
                 onChange={(e) => setConfig({ ...config, whatsapp: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
+                disabled
+                title="No persistido aquí. Usá Contacto."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
               />
             </div>
             <div>
@@ -275,7 +295,9 @@ export default function AdminConfiguracionPage() {
                 type="text"
                 value={config.instagram}
                 onChange={(e) => setConfig({ ...config, instagram: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
+                disabled
+                title="No persistido aquí. Usá Contacto."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
               />
             </div>
             <div>
@@ -284,7 +306,9 @@ export default function AdminConfiguracionPage() {
                 type="tel"
                 value={config.phone}
                 onChange={(e) => setConfig({ ...config, phone: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
+                disabled
+                title="No persistido aquí. Usá Contacto."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
               />
             </div>
           </div>
@@ -293,6 +317,9 @@ export default function AdminConfiguracionPage() {
         {/* Local */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
           <h2 className="text-lg font-semibold text-gray-900 mb-4">Local físico</h2>
+          <p className="text-xs text-amber-700 mb-3">
+            Campos informativos por ahora no persistidos; el contenido público editable está en Contacto.
+          </p>
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Dirección</label>
@@ -300,7 +327,9 @@ export default function AdminConfiguracionPage() {
                 type="text"
                 value={config.address}
                 onChange={(e) => setConfig({ ...config, address: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
+                disabled
+                title="No persistido aquí. Usá Contacto."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
               />
             </div>
             <div>
@@ -309,7 +338,9 @@ export default function AdminConfiguracionPage() {
                 type="text"
                 value={config.city}
                 onChange={(e) => setConfig({ ...config, city: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
+                disabled
+                title="No persistido aquí."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
               />
             </div>
           </div>

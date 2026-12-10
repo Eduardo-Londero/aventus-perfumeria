@@ -12,6 +12,7 @@
 
 export type ApiErrorCode =
   | "UNAUTHORIZED"
+  | "FORBIDDEN"
   | "BACKEND_NOT_ACTIVE"
   | "INVALID_ENTITY"
   | "INVALID_BODY"
@@ -78,6 +79,14 @@ export class UnauthorizedError extends ApiError {
   constructor(message = "Sesión de administrador inválida o vencida.") {
     super("UNAUTHORIZED", 401, message);
     this.name = "UnauthorizedError";
+  }
+}
+
+/** 403: la sesión es válida pero el rol no tiene permiso para esta acción. */
+export class ForbiddenError extends ApiError {
+  constructor(message = "Tu usuario no tiene permiso para realizar esta acción.") {
+    super("FORBIDDEN", 403, message);
+    this.name = "ForbiddenError";
   }
 }
 

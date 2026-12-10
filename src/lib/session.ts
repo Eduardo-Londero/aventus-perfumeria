@@ -8,23 +8,30 @@
  *  - El secreto vive en ADMIN_SESSION_SECRET (o ADMIN_PASSWORD como respaldo)
  *    y jamás se inyecta en el bundle del navegador.
  *  - El token es `payloadEnBase64Url.firmaEnBase64Url`.
- *  - La verificación es estricta: firma válida + expiración + rol "admin".
+ *  - La verificación es estricta: firma válida + expiración + rol de panel.
  *  - Si no hay secreto configurado, NO se emiten ni se aceptan sesiones
  *    (fail closed): el panel queda inaccesible hasta configurar el secreto.
  */
 
 export const ADMIN_SESSION_COOKIE = "aventus_admin_session";
 
-/** Duración de la sesión de administrador: 8 horas. */
+/** Duración de la sesión del panel: 8 horas. */
 export const ADMIN_SESSION_TTL_SECONDS = 60 * 60 * 8;
 
+export type StaffRole = "admin" | "employee";
+
 export interface AdminSessionPayload {
-  /** Subject: identificador del administrador. */
+  /** Subject: identificador del administrador o UUID del empleado. */
   sub: string;
-  role: "admin";
+  role: StaffRole;
+  /** Nombre visible para la UI (no es autoridad). */
+  name?: string;
   /** Expiración en epoch seconds (UTC). */
   exp: number;
 }
+
+/** Alias descriptivo: el panel admite admin y empleado. */
+export type StaffSessionPayload = AdminSessionPayload;
 
 const encoder = new TextEncoder();
 
@@ -109,14 +116,16 @@ export async function secureEquals(a: string, b: string): Promise<boolean> {
 
 /** Firma un token de sesión de administrador. */
 export async function signAdminSession(
-  payload: Omit<AdminSessionPayload, "role"> & { role?: "admin" }
+  payload: Omit<AdminSessionPayload, "role"> & { role?: StaffRole }
 ): Promise<string | null> {
   const secret = getAdminSessionSecret();
   if (!secret) return null;
 
+  const role: StaffRole = payload.role === "employee" ? "employee" : "admin";
   const body: AdminSessionPayload = {
     sub: payload.sub,
-    role: "admin",
+    role,
+    ...(payload.name ? { name: payload.name } : {}),
     exp: payload.exp,
   };
   const encoded = base64UrlEncodeText(JSON.stringify(body));
@@ -125,8 +134,9 @@ export async function signAdminSession(
 }
 
 /**
- * Verifica un token de sesión. Devuelve el payload solo si la firma es válida,
- * no está vencido y el rol es "admin". Cualquier anomalía devuelve `null`.
+ * Verifica un token de sesión del panel. Devuelve el payload solo si la firma
+ * es válida, no está vencido y el rol es admin o employee. Cualquier anomalía
+ * devuelve `null` (incluido un rol "customer" manipulado).
  */
 export async function verifyAdminSession(token: string | null | undefined): Promise<AdminSessionPayload | null> {
   if (!token) return null;
@@ -153,12 +163,27 @@ export async function verifyAdminSession(token: string | null | undefined): Prom
 
   if (!parsed || typeof parsed !== "object") return null;
   const candidate = parsed as Partial<AdminSessionPayload>;
-  if (candidate.role !== "admin") return null;
+  if (candidate.role !== "admin" && candidate.role !== "employee") return null;
   if (typeof candidate.sub !== "string" || !candidate.sub) return null;
   if (typeof candidate.exp !== "number" || !Number.isFinite(candidate.exp)) return null;
   if (candidate.exp * 1000 <= Date.now()) return null;
 
-  return { sub: candidate.sub, role: "admin", exp: candidate.exp };
+  return {
+    sub: candidate.sub,
+    role: candidate.role,
+    ...(typeof candidate.name === "string" && candidate.name.trim()
+      ? { name: candidate.name.trim() }
+      : {}),
+    exp: candidate.exp,
+  };
+}
+
+/** Sesión de panel con rol admin (para operaciones sensibles). */
+export async function verifyAdminOnlySession(
+  token: string | null | undefined
+): Promise<AdminSessionPayload | null> {
+  const session = await verifyAdminSession(token);
+  return session?.role === "admin" ? session : null;
 }
 
 /** Opciones de cookie compartidas por el emisor (Route Handler) y el limpiador. */

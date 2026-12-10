@@ -50,7 +50,7 @@ export interface OrderActivityLog {
   metadata: Record<string, unknown> | null;
   createdAt: string;
 }
-export type UserRole = "customer" | "admin";
+export type UserRole = "customer" | "admin" | "employee";
 
 /** Perfil — espejo de public.profiles. */
 export interface Profile {

@@ -1,28 +1,25 @@
 /**
- * Guardas de las rutas /api/data/* (Fase C-2)
- * ===========================================
+ * Guardas de las rutas /api/data/* y del panel
+ * ============================================
  * Dos frenos antes de tocar la base, en este orden:
  *
  *  1. `requireSupabaseBackend` — el endpoint solo escribe si el build corre
- *     con `NEXT_PUBLIC_DATA_BACKEND=supabase`. Mantiene el corte ÚNICO de
- *     escrituras: con el backend por defecto no existe escritura remota, ni
- *     por esta ruta ni por ninguna otra.
- *  2. `requireAdmin` — cookie de sesión de administrador firmada (HMAC) y sin
- *     vencer. La clave `service_role` es BYPASSRLS, así que esta verificación
- *     ES la autorización: sin sesión válida no hay escritura.
+ *     con `NEXT_PUBLIC_DATA_BACKEND=supabase`.
+ *  2. `requireStaff` / `requireAdmin` — cookie de sesión firmada (HMAC).
+ *     `requireStaff` admite admin y empleado; `requireAdmin` solo admin.
+ *     Para empleados se revalida contra `profiles` que la cuenta siga activa,
+ *     de modo que desactivar a alguien invalide sus peticiones aunque la
+ *     cookie todavía no haya vencido.
  *
- * `errorResponse` traduce cualquier error a JSON { ok:false, code, message }
- * para que src/lib/dataSync.ts pueda mostrar el mensaje al administrador.
- *
- * Seguridad de la sesión: cookie `httpOnly` + `SameSite=Lax` (el navegador no
- * la adjunta en peticiones cross-site) y bodies JSON (que fuerzan preflight
- * CORS, y esta API no habilita CORS). No se acepta ningún otro modo de auth.
+ * La clave `service_role` es BYPASSRLS: esta verificación ES la autorización.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { DATA_BACKEND } from "@/lib/dataBackend";
 import {
   BackendNotActiveError,
+  ConfigError,
+  ForbiddenError,
   UnauthorizedError,
   isApiError,
 } from "@/lib/server/apiError";
@@ -31,29 +28,65 @@ import {
   verifyAdminSession,
   type AdminSessionPayload,
 } from "@/lib/session";
+import { getSupabaseAdmin } from "@/lib/server/supabaseAdmin";
 
-/**
- * Devuelve `null` si el build corre con el backend remoto; si no, la respuesta
- * 409 lista para devolver.
- */
 export function requireSupabaseBackend(): NextResponse | null {
   if (DATA_BACKEND === "supabase") return null;
   const error = new BackendNotActiveError();
   return errorResponse(error);
 }
 
+async function employeeIsActive(payload: AdminSessionPayload): Promise<boolean> {
+  if (payload.role !== "employee") return true;
+  try {
+    const admin = getSupabaseAdmin();
+    const { data, error } = await admin
+      .from("profiles")
+      .select("id, role, is_active")
+      .eq("id", payload.sub)
+      .maybeSingle();
+    if (error) return false;
+    return data?.role === "employee" && data?.is_active === true;
+  } catch (error) {
+    // Si no se puede verificar (configuración/red), se falla cerrado.
+    if (!(error instanceof ConfigError) && typeof console !== "undefined") {
+      console.error("[adminGuard] no se pudo verificar empleado:", error);
+    }
+    return false;
+  }
+}
+
 /**
- * Verifica la sesión de administrador. Devuelve el payload o la respuesta 401
- * (así la ruta puede hacer `if (guard instanceof NextResponse) return guard`).
+ * Verifica una sesión de panel (admin o empleado). Devuelve el payload o la
+ * respuesta 401 lista para devolver.
+ */
+export async function requireStaff(
+  req: NextRequest
+): Promise<AdminSessionPayload | NextResponse> {
+  const token = req.cookies.get(ADMIN_SESSION_COOKIE)?.value;
+  const payload = await verifyAdminSession(token);
+  if (!payload) return errorResponse(new UnauthorizedError());
+
+  if (!(await employeeIsActive(payload))) {
+    return errorResponse(
+      new UnauthorizedError("La cuenta de empleado está desactivada o ya no existe.")
+    );
+  }
+
+  return payload;
+}
+
+/**
+ * Verifica una sesión EXCLUSIVAMENTE de administrador. Los empleados reciben
+ * 403 aunque su cookie sea válida.
  */
 export async function requireAdmin(
   req: NextRequest
 ): Promise<AdminSessionPayload | NextResponse> {
   const token = req.cookies.get(ADMIN_SESSION_COOKIE)?.value;
   const payload = await verifyAdminSession(token);
-  if (!payload) {
-    return errorResponse(new UnauthorizedError());
-  }
+  if (!payload) return errorResponse(new UnauthorizedError());
+  if (payload.role !== "admin") return errorResponse(new ForbiddenError());
   return payload;
 }
 

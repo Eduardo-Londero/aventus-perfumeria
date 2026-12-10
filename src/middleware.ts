@@ -2,21 +2,51 @@ import { NextRequest, NextResponse } from "next/server";
 import { ADMIN_SESSION_COOKIE, verifyAdminSession } from "@/lib/session";
 
 /**
- * Guardia server-side del panel de administración.
- * ================================================
- * Antes, /admin solo se protegía en el cliente (redirección desde el layout),
- * lo que permitía acceder al HTML/JS del panel sin sesión. Ahora el servidor
- * verifica la cookie firmada antes de servir cualquier ruta /admin.
+ * Guardia server-side del panel.
+ * ==============================
+ * - Sin cookie firmada: redirige al login.
+ * - Admin: acceso completo.
+ * - Empleado: acceso a operación diaria (productos, pedidos, clientes,
+ *   contenido), pero NO a Dashboard, Empleados, Auditoría, Recursos ni
+ *   Configuración. El Dashboard es solo del administrador.
  *
- * Nota de alcance: esto protege el ACCESO A LAS RUTAS. Las mutaciones de datos
- * siguen siendo locales (localStorage) hasta la migración a Supabase, donde el
- * aislamiento real lo aportarán RLS + privilegios (migraciones 0002/0003).
+ * Esta guardia protege el ACCESO A LAS RUTAS. Las APIs vuelven a validar el
+ * rol y, en empleados, que la cuenta siga activa.
  */
+
+const EMPLOYEE_FORBIDDEN_PREFIXES = [
+  "/admin/empleados",
+  "/admin/auditoria",
+  "/admin/recursos",
+  "/admin/configuracion",
+];
+
 export async function middleware(req: NextRequest) {
   const token = req.cookies.get(ADMIN_SESSION_COOKIE)?.value;
   const session = await verifyAdminSession(token);
 
-  if (session && session.role === "admin") {
+  if (session?.role === "admin") {
+    return NextResponse.next();
+  }
+
+  if (session?.role === "employee") {
+    const { pathname } = req.nextUrl;
+
+    if (pathname === "/admin" || pathname === "/admin/") {
+      const url = new URL("/admin/pedidos", req.url);
+      return NextResponse.redirect(url);
+    }
+
+    if (
+      EMPLOYEE_FORBIDDEN_PREFIXES.some(
+        (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+      )
+    ) {
+      const url = new URL("/admin/pedidos", req.url);
+      url.searchParams.set("reason", "forbidden");
+      return NextResponse.redirect(url);
+    }
+
     return NextResponse.next();
   }
 

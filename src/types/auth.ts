@@ -2,7 +2,7 @@
  * Tipos de autenticación y usuarios
  */
 
-export type UserRole = "customer" | "admin";
+export type UserRole = "customer" | "admin" | "employee";
 
 export interface User {
   id: string;
@@ -11,6 +11,8 @@ export interface User {
   email: string;
   phone: string;
   role: UserRole;
+  /** Nombre de usuario del empleado (sin email obligatorio). */
+  username?: string;
   address?: string;
   city?: string;
   postalCode?: string;

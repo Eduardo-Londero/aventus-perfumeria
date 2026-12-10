@@ -23,6 +23,7 @@ interface AuthContextType {
   user: User | null;
   isAuthenticated: boolean;
   isAdmin: boolean;
+  isStaff: boolean;
   isLoading: boolean;
   login: (email: string, password: string) => Promise<LoginResult>;
   loginWithGoogle: (nextPath?: string) => Promise<void>;
@@ -65,15 +66,46 @@ function supabaseOrNull(): ReturnType<typeof getSupabase> | null {
   }
 }
 
-/** Lee la sesión de admin guardada (si la hay) — solo para restaurar UI. */
+/** Lee la sesión del panel guardada (si la hay) — solo para restaurar UI. */
 function readAdminSession(): User | null {
   try {
     const stored = localStorage.getItem(ADMIN_SESSION_KEY);
     if (!stored) return null;
     const parsed = JSON.parse(stored) as User;
-    return parsed && parsed.role === "admin" ? parsed : null;
+    return parsed && (parsed.role === "admin" || parsed.role === "employee")
+      ? parsed
+      : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Revalida la cookie httpOnly contra el servidor. Es la fuente de verdad:
+ * si la cuenta de empleado fue desactivada o la cookie venció, se limpia la
+ * sesión local y se evita mostrar el panel.
+ */
+async function readServerStaffSession(): Promise<User | null> {
+  try {
+    const res = await fetch("/api/auth/admin-session", {
+      method: "GET",
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      localStorage.removeItem(ADMIN_SESSION_KEY);
+      return null;
+    }
+    const data = (await res.json()) as { ok?: boolean; user?: User };
+    if (!data.ok || !data.user) {
+      localStorage.removeItem(ADMIN_SESSION_KEY);
+      return null;
+    }
+    localStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify(data.user));
+    return data.user;
+  } catch {
+    // Sin red no se puede confirmar: se conserva la UI local, pero las APIs
+    // seguirán rechazando cualquier cookie inválida.
+    return readAdminSession();
   }
 }
 
@@ -138,7 +170,12 @@ function mapAuthUser(authUser: AuthUser, profile: {
     lastName: rest.join(" "),
     email: authUser.email ?? "",
     phone: profile?.phone ?? meta.phone ?? meta.phone_number ?? "",
-    role: profile?.role === "admin" ? "admin" : "customer",
+    role:
+      profile?.role === "admin"
+        ? "admin"
+        : profile?.role === "employee"
+          ? "employee"
+          : "customer",
     address: address?.street ?? undefined,
     city: address?.city ?? undefined,
     postalCode: address?.postal_code ?? undefined,
@@ -212,11 +249,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     if (!supabase) {
       // Sin claves Supabase solo puede existir la sesión del panel.
-      const adminUser = readAdminSession();
-      if (!cancelled) {
-        setUser(adminUser);
-        setIsLoading(false);
-      }
+      void readServerStaffSession().then((staffUser) => {
+        if (!cancelled) {
+          setUser(staffUser);
+          setIsLoading(false);
+        }
+      });
       return;
     }
 
@@ -240,9 +278,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             }
           });
       } else {
-        // Sin sesión de cliente: restaurar sesión de panel si existe.
-        setUser(readAdminSession());
-        setIsLoading(false);
+        // Sin sesión de cliente: restaurar y revalidar la sesión del panel.
+        void readServerStaffSession().then((staffUser) => {
+          if (!cancelled) {
+            setUser(staffUser);
+            setIsLoading(false);
+          }
+        });
       }
     };
 
@@ -278,15 +320,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const adminAttempt = await attemptAdminLogin(email, password);
 
         if (adminAttempt.status === "ok" && adminAttempt.user) {
-          // Guardar sesión de admin en localStorage (solo para UI de refresh).
+          // Guardar sesión del panel en localStorage (solo para UI de refresh).
           localStorage.setItem(
             ADMIN_SESSION_KEY,
             JSON.stringify(adminAttempt.user)
           );
           setUser(adminAttempt.user);
-          showToast("Bienvenido, administrador", "success");
+          showToast(
+            adminAttempt.user.role === "employee"
+              ? `Bienvenido, ${adminAttempt.user.name || "empleado"}`
+              : "Bienvenido, administrador",
+            "success"
+          );
           setIsLoading(false);
-          return { ok: true, role: "admin" };
+          return { ok: true, role: adminAttempt.user.role };
         }
 
         // 2) Flujo de clientes: Supabase Auth (auth.users).
@@ -466,7 +513,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // -------------------------------------------------------------------------
   const logout = useCallback(() => {
     // Cerrar también la cookie httpOnly del panel (si la hubiera)
-    if (user?.role === "admin") {
+    if (user?.role === "admin" || user?.role === "employee") {
       void fetch("/api/auth/admin-logout", { method: "POST" }).catch(() => undefined);
     }
     // Cerrar la sesión de Supabase Auth (no-op si no hay sesión de cliente).
@@ -495,8 +542,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const updatedUser = { ...user, ...data };
       setUser(updatedUser);
 
-      if (user.role === "admin") {
-        // El panel no tiene fila en profiles: solo se refresca la sesión local.
+      if (user.role === "admin" || user.role === "employee") {
+        // La UI del panel solo se refresca localmente; los datos del empleado
+        // se administran desde /admin/empleados.
         localStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify(updatedUser));
         showToast("Perfil actualizado correctamente", "success");
         return;
@@ -652,6 +700,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user,
         isAuthenticated: !!user,
         isAdmin: user?.role === "admin",
+        isStaff: user?.role === "admin" || user?.role === "employee",
         isLoading,
         login,
         loginWithGoogle,

@@ -4,6 +4,7 @@ import { getSupabaseAdmin } from "@/lib/server/supabaseAdmin";
 import { refundPayment } from "@/lib/mercadopago";
 import { sendEmail } from "@/lib/server/emailService";
 import { orderCancelledEmail } from "@/lib/server/emailTemplates";
+import { recordAudit, requestIp } from "@/lib/server/auditService";
 
 export async function POST(req: NextRequest, context: { params: Promise<{ id: string }> }) {
   const guard = await requireAdmin(req);
@@ -16,7 +17,7 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
 
   const { data: order, error } = await admin
     .from("orders")
-    .select("id, order_number, total_cents, payment_status, payment_transaction_ref, customer_name, customer_email, stock_released")
+    .select("*")
     .eq("order_number", orderNumber)
     .maybeSingle();
 
@@ -24,16 +25,16 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
     return NextResponse.json({ ok: false, message: "Pedido no encontrado." }, { status: 404 });
   }
 
+  // Idempotencia: si ya está reembolsado, no repetir ni exigir estado paid.
+  if (order.payment_status === "refunded") {
+    return NextResponse.json({ ok: true, message: "Ya reembolsado." });
+  }
+
   if (order.payment_status !== "paid") {
     return NextResponse.json({ ok: false, message: "El pedido no está pagado; no se puede reembolsar." }, { status: 400 });
   }
   if (!order.payment_transaction_ref) {
     return NextResponse.json({ ok: false, message: "No hay referencia de pago de Mercado Pago." }, { status: 400 });
-  }
-
-  // Idempotencia: si ya está reembolsado, no repetir
-  if (order.payment_status === "refunded") {
-    return NextResponse.json({ ok: true, message: "Ya reembolsado." });
   }
 
   try {
@@ -90,6 +91,27 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
       });
       void sendEmail({ to: order.customer_email, subject: tpl.subject, html: tpl.html }).catch(() => undefined);
     }
+
+    const { data: afterOrder } = await admin
+      .from("orders")
+      .select("*")
+      .eq("id", order.id)
+      .maybeSingle();
+
+    await recordAudit({
+      actor: { id: session.sub, name: session.name || session.sub, role: session.role },
+      action: "order_refund",
+      entity: "orders",
+      entity_id: order.id,
+      module: "pedidos",
+      description: `Reembolsó pedido ${order.order_number}`,
+      before_data: order,
+      after_data: afterOrder ?? null,
+      order_number: order.order_number,
+      metadata: { provider: "mercado_pago" },
+      ip: requestIp(req),
+      user_agent: req.headers.get("user-agent"),
+    });
 
     return NextResponse.json({ ok: true, message: "Reembolso procesado correctamente." });
   } catch (err) {

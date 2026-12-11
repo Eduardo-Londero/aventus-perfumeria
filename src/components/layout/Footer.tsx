@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { siteConfig, generateWhatsAppUrl } from "@/config/site";
+import { getSupabaseAdmin } from "@/lib/server/supabaseAdmin";
 
 const shopLinks = [
   { href: "/perfumes", label: "Todos los perfumes" },
@@ -18,11 +19,59 @@ const helpLinks = [
   { href: "/arrepentimiento", label: "Botón de arrepentimiento" },
 ];
 
+interface SiteConfiguration {
+  storeName?: string;
+  tagline?: string;
+  description?: string;
+}
+
+interface ContactConfiguration {
+  city?: string;
+}
+
+/** Lee configuración pública no sensible; `siteConfig` queda como respaldo inicial. */
+async function readSiteConfiguration(): Promise<SiteConfiguration> {
+  try {
+    const admin = getSupabaseAdmin();
+    const { data } = await admin
+      .from("store_settings")
+      .select("value")
+      .eq("key", "page_content_configuracion")
+      .maybeSingle();
+    return data?.value && typeof data.value === "object" && !Array.isArray(data.value)
+      ? (data.value as SiteConfiguration)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+async function readContactConfiguration(): Promise<ContactConfiguration> {
+  try {
+    const admin = getSupabaseAdmin();
+    const { data } = await admin
+      .from("store_settings")
+      .select("value")
+      .eq("key", "page_content_contacto")
+      .maybeSingle();
+    return data?.value && typeof data.value === "object" && !Array.isArray(data.value)
+      ? (data.value as ContactConfiguration)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Footer completo con 4 columnas: Aventus, Tienda, Ayuda, Contacto.
  */
-export default function Footer() {
+export default async function Footer() {
   const currentYear = 2026;
+  const [stored, contact] = await Promise.all([readSiteConfiguration(), readContactConfiguration()]);
+  const storeName = stored.storeName?.trim() || siteConfig.name;
+  const tagline = stored.tagline?.trim() || siteConfig.tagline;
+  const description = stored.description?.trim() || siteConfig.description;
+  const city = contact.city?.trim() || siteConfig.store.city;
 
   return (
     <footer className="bg-charcoal-950 text-cream-50">
@@ -34,12 +83,10 @@ export default function Footer() {
               href="/"
               className="font-serif text-2xl tracking-tight text-cream-50 inline-block mb-4"
             >
-              <span className="font-semibold">AVENTUS</span>
-              <span className="font-light ml-1">Perfumería</span>
+              {storeName}
             </Link>
-            <p className="text-sm text-cream-50/60 leading-relaxed mb-6">
-              {siteConfig.description}
-            </p>
+            <p className="text-xs tracking-wide uppercase text-gold-400 mb-3">{tagline}</p>
+            <p className="text-sm text-cream-50/60 leading-relaxed mb-6">{description}</p>
             {/* Redes sociales */}
             <div className="flex items-center gap-4">
               {/* Instagram */}
@@ -199,7 +246,7 @@ export default function Footer() {
                 <span>
                   {siteConfig.store.address}
                   <br />
-                  <span className="text-cream-50/40">{siteConfig.store.city}</span>
+                  <span className="text-cream-50/40">{city}</span>
                 </span>
               </li>
 
@@ -237,7 +284,7 @@ export default function Footer() {
       <div className="border-t border-cream-50/10">
         <div className="container-aventus py-6 flex flex-col sm:flex-row items-center justify-between gap-4">
           <p className="text-xs text-cream-50/40">
-            &copy; {currentYear} {siteConfig.name}. Todos los derechos reservados.
+            &copy; {currentYear} {storeName}. Todos los derechos reservados.
           </p>
           <div className="flex items-center gap-6">
             <Link

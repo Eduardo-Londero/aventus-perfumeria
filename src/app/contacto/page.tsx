@@ -14,6 +14,7 @@ const CONTACTO_DEFAULTS = {
   email: (siteConfig.contact?.email as string) || "info@aventus.com",
   phone: (siteConfig.store.phone as string) || "",
   address: siteConfig.store.address,
+  city: (siteConfig.store.city as string) || "",
   mapsUrl: siteConfig.store.mapsUrl,
 };
 
@@ -388,6 +389,11 @@ export default function ContactoPage() {
                       <p className="text-sm text-charcoal-600">
                         {cmsContent.address || siteConfig.store.address}
                       </p>
+                      {(cmsContent.city || siteConfig.store.city) && (
+                        <p className="text-sm text-charcoal-600 mt-1">
+                          {cmsContent.city || siteConfig.store.city}
+                        </p>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-start gap-3">

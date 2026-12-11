@@ -811,6 +811,41 @@ Al finalizar cada reporte: **detenerse y esperar confirmación** antes de comenz
 
 ---
 
+## TAREA 1 independiente — CONFIGURACIÓN: auditoría, persistencia real, simplificación + funcionamiento por bloques
+
+**Solicitud:** revisar cada recuadro/campo/opción `/admin/configuracion`; no campos informativos/disabled sin función; no duplicados; implementar útiles Supabase + render + reset/reload + saved + errors + dirty + no overwrite; eliminar innecesarios; separar Save; profesional; responsive; shipping no romper; no TAREA2.  
+**Estado:** Completada (código + pruebas + push; producción no verificada).  
+**Inventario y clasificación (antes):**  
+- **Información general `storeName`,`tagline`,`description`.** `siteConfig.name/tagline/description`, `Footer`, no edición persistente; **implementar** `store_settings.page_content_configuracion`, editar `/admin/configuracion`, render Footer `storeName`,`tagline`,`description`,`copyright`; server + client length validation `storeName` required 120, `tagline` 180, `description` 500; merge current object + no overwrite otras keys. Layout metadata `Aventus Perfumería` no se migra retroactivamente; sólo Footer render verificado.  
+- **Contacto `contactEmail`,`senderName`,`emailSubject`.** `contactEmail` duplica Contacto `page_content_contacto.email`, que es destino `/api/contact` (`CONTACT_EMAIL`/`ADMIN_EMAIL` fallback) + canales públicos; **remove**. `senderName` no está soportado `sendEmail`, `EMAIL_FROM` server; **remove**. `emailSubject` no existe soporte global, `/api/contact` usa `[Contacto]` + motivo + `sendEmail`; **remove**.  
+- **Contacto `whatsapp`,`instagram`,`phone`,`address`,`mapsUrl`.** `page_content_contacto`, `/admin/contacto`, Contacto render + `/api/contact`, no duplicar. `phone` Contacto render. `email`. `city` no existía Contacto separado; `siteConfig.store.city`, Footer + Contacto disabled `city` en Config; **move** `city` a `page_content_contacto`, editar Contacto + render Contacto + Footer; no schema. `mapsUrl`.  
+- **Contacto `hero*`.** ya en Contacto no duplicar.  
+- **Nosotros.** `page_content_nosotros` + `/admin/nosotros`, no duplicar.  
+- **Local físico `address`,`city`.** duplicados Contacto `address`,`city`, no duplicar. **`horarios`.** no es campo actual Config; Footer/Contacto/Nosotros usan `siteConfig.store.hours`, no inventar persistencia ni tocar Contacto horarios.  
+- **Envíos `freeShipping`,`shippingCost`.** `shipping_free_threshold`,`shipping_default_cost`, `/api/shipping/costs`, `create_order_atomic`, checkout + `aventus-shipping-config` cache; **save independiente**; no reescribir shipping con general.  
+- **Transportistas.** Andreani + `shipping_settings`, `/api/shipping/settings`, `getShippingProviderStatus`, env server, checkout filtering + order shipping provider; `Vía Cargo`,`OCA`,manual transportista no ser confundido; no borrar. `Gestión transportista` no duplicar.  
+- **Estado integraciones.** `/api/integrations/status`, Supabase + Mercado Pago + email + Andreani + Google OAuth; read-only; no secretos; no `simulated`. `Google OAuth configured=true` es configuración Supabase Dashboard; render texto claro; no nueva conexión. Corregir nombre `Email transaccional (Resend)` → Brevo/Resend.  
+- **Respaldo.** `/api/admin/product-costs`, `dbProducts`,`dbCategories`,`dbBrands`,`dbGenders`,`dbOrders`,`dbHomeSections`, `buildDump`,`collectCollections`,`downloadDump`,`describeDump`, `scripts/import-to-supabase`; `handleExportBackup`; conservar; no restringir employee UI + `/api/admin/product-costs` `requireAdmin`; no `service_role`.  
+- **Campos removed:** disabled `contactEmail`,`senderName`,`emailSubject`,`whatsapp`,`instagram`,`phone`,`address`,`city`; hardcoded `contactEmail`,`senderName`,`emailSubject`,`EMPTY`; disabled titles; `Campos informativos`,`no persistidos`,`guarda solo envíos`, `no marca guardado`, `Guardar configuración`; `handleSave` → `handleSaveGeneral` + `handleSaveShipping`. No eliminar DB data.  
+**Implementación:** Configuración `GeneralSettings`,`ShippingSettings`,`SaveState`; `savedGeneral`,`savedShipping`,`changedFields`, `changedGeneral`,`changedShipping`, `GENERAL_LABELS`,`SHIPPING_LABELS`; `loadError`, `generalError`,`shippingError`, `saving`,`saved`,`error`,`idle`; `SaveFooter` muestra `Campos modificados`, `Guardado correctamente`, `Sin cambios`, `Guardando`, `alert`; disabled sólo `saving` + no changes + no pending error, nunca por falta persistencia; validation; no `localStorage` como source shipping, sólo cache; no silent catch; no `setSaved` si API fail; GET+PUT re-read + merge + restore; `recordAudit` `configuracion_update` `page_content_configuracion`; revalidate `/ layout`.  
+**API page-content:** `ALLOWED_KEYS configuracion`,`contacto`,`nosotros`; `page_content_configuracion`,`page_content_contacto`,`page_content_nosotros`; `validateConfiguracion`, `hasOwn`, no `value=null` for configuracion, `storeName`,`tagline`,`description`, extra keys preserve, trim; `requireAdmin` sólo `PUT key=configuracion`; `requireStaff` Contacto/Nosotros; `recordAudit` before/after; `revalidatePath`. No `DROP`, `TRUNCATE`, `DELETE`, no migration.  
+**Supabase verificado:** `store_settings` `key`,`value`, `page_content_*`, `shipping_free_threshold`,`shipping_default_cost`; `page_content_configuracion` no existía; `page_content_contacto`,`page_content_nosotros`, shipping original restaurado; real `PUT/GET` + public Footer + `PATCH shipping` + restore; Contacto/Nosotros no modificados; no `VALIDATE`. **Test value temporal `Aventus Test Temporal`,`Tagline test temporal`,`Descripción test temporal`, shipping +1 restaurados;** `audit_log` append-only test eventos no pueden borrar; test-created temporal key cleanup no datos preexistentes; no temp script.  
+**Tests:** `e2e/admin-configuracion.spec.ts` **5/5**; mocked API + real login + validation server + Cancel/error/saved/dirty/merge/responsive `1440`,`768`,`390`; real Supabase persistence + render + shipping + restore; unit **329**; `staff`, `admin-pedidos`, `perfumes` regressions; build production.  
+**Archivos:** `src/app/admin/configuracion/page.tsx`, `src/components/layout/Footer.tsx`, `src/app/api/page-content/[key]/route.ts`, `src/app/admin/contacto/page.tsx`, `src/app/contacto/page.tsx`, `e2e/admin-configuracion.spec.ts`, este checklist. No se toca TAREA2.  
+**Producción:** no deploy; no Vercel credentials; `origin/main`.  
+
+---
+
+## TAREA 2 PENDIENTE — AUDITORÍA (no iniciada, esperando aprobación TAREA1)
+
+Mejorar `/admin/auditoria` **sólo después aprobación**. No implementar.  
+**Requisitos conservados:** Acciones + Ver datos + Before/After + actividad + roles + fecha + módulo + elemento + quién + qué + campo + old/new + empty + no objetos vacíos + no códigos + no mutación histórica + `audit_log` append-only.  
+**Traducción español acción:** insert→Creó, update→Modificó, delete→Eliminó, login→Inició sesión, status change→Cambió estado, price update→Modificó precio, shipping→tracking, etc; acciones reales inventariar.  
+**Valores:** pending→Pendiente, paid→Pagado, shipped→Despachado, delivered→Entregado, cancelled→Cancelado, active→Activo, inactive→Inactivo, discrepancia/preparando/despachado etc reales; no traducir UUID/keys salvo etiqueta; precios `formatPrice`, stock unidades; histórico original intacto.  
+**Diffs:** formatter reutilizable; arrays/json; null/empty; unknown fields; no HTML injection. No avanzar.  
+
+---
+
 ## Tarea independiente — Pedidos: confirmación de pago, historial, Vía Cargo, estado unificado + detalle profesional
 
 **Solicitud:** Confirmar pago con diálogo + anti-duplicados; pago `paid`, fecha real, historial payment; paid→discrepancia→paid; no confundir estado actual / historial / `payment_paid_at`; remover sólo botón redundante Vía Cargo; unificar `OrderStatus` + `shipping_status` en seis estados + cancelado legacy; sync `fulfillment_status`; preservar logística; responsive + layout + permisos + Supabase + pedidos existentes.  

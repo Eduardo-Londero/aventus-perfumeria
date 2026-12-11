@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
     },
     {
       id: "email",
-      name: "Email transaccional (Resend)",
+      name: "Email transaccional (Brevo / Resend)",
       configured: hasEmailConfig(),
       details: hasEmailConfig()
         ? process.env.BREVO_API_KEY?.trim()

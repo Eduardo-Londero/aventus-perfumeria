@@ -14,6 +14,7 @@ const DEFAULT_CONTENT = {
   email: "info@aventus.com",
   phone: (siteConfig.store.phone as string) || "",
   address: siteConfig.store.address as string,
+  city: (siteConfig.store.city as string) || "",
   mapsUrl: siteConfig.store.mapsUrl as string,
 };
 
@@ -150,6 +151,15 @@ export default function AdminContactoPage() {
                 type="text"
                 value={content.address}
                 onChange={(e) => setContent({ ...content, address: e.target.value })}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Localidad / ciudad</label>
+              <input
+                type="text"
+                value={content.city}
+                onChange={(e) => setContent({ ...content, city: e.target.value })}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
               />
             </div>

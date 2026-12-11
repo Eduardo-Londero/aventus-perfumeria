@@ -1,45 +1,169 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { siteConfig } from "@/config/site";
 import { useToast } from "@/context/ToastContext";
 import { dbProducts, dbCategories, dbBrands, dbGenders, dbOrders, dbHomeSections, getDataBackend } from "@/lib/db";
 import { buildDump, collectCollections, downloadDump, describeDump } from "@/lib/exportData";
 import type { CartItem } from "@/types";
 
+type SaveState = "idle" | "saving" | "saved" | "error";
+
+interface GeneralSettings {
+  storeName: string;
+  tagline: string;
+  description: string;
+}
+
+interface ShippingSettings {
+  freeShipping: string;
+  shippingCost: string;
+}
+
+interface ShippingProvider {
+  id: string;
+  name: string;
+  configured: boolean;
+  enabled: boolean;
+}
+
+interface IntegrationStatus {
+  id: string;
+  name: string;
+  configured: boolean;
+  details: string;
+}
+
+const EMPTY_GENERAL: GeneralSettings = {
+  storeName: siteConfig.name,
+  tagline: siteConfig.tagline,
+  description: siteConfig.description,
+};
+
+const EMPTY_SHIPPING: ShippingSettings = {
+  freeShipping: String(siteConfig.shipping.freeThreshold),
+  shippingCost: String(siteConfig.shipping.defaultCost),
+};
+
+const GENERAL_LABELS: Record<keyof GeneralSettings, string> = {
+  storeName: "Nombre del local",
+  tagline: "Tagline",
+  description: "Descripción",
+};
+
+const SHIPPING_LABELS: Record<keyof ShippingSettings, string> = {
+  freeShipping: "Envío gratis desde",
+  shippingCost: "Costo de envío",
+};
+
+function changedFields<T extends object>(current: T, saved: T, labels: Record<keyof T, string>): string[] {
+  return (Object.keys(labels) as (keyof T)[])
+    .filter((key) => current[key] !== saved[key])
+    .map((key) => labels[key]);
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
 export default function AdminConfiguracionPage() {
   const { showToast } = useToast();
-  const [shippingProviders, setShippingProviders] = useState<Array<{ id: string; name: string; configured: boolean; enabled: boolean }>>([]);
+
+  const [shippingProviders, setShippingProviders] = useState<ShippingProvider[]>([]);
   const [loadingProviders, setLoadingProviders] = useState(true);
-  const [integrations, setIntegrations] = useState<Array<{ id: string; name: string; configured: boolean; details: string }>>([]);
+  const [integrations, setIntegrations] = useState<IntegrationStatus[]>([]);
   const [loadingIntegrations, setLoadingIntegrations] = useState(true);
 
+  const [general, setGeneral] = useState<GeneralSettings>(EMPTY_GENERAL);
+  const [savedGeneral, setSavedGeneral] = useState<GeneralSettings>(EMPTY_GENERAL);
+  const [generalState, setGeneralState] = useState<SaveState>("idle");
+  const [generalError, setGeneralError] = useState("");
+
+  const [shipping, setShipping] = useState<ShippingSettings>(EMPTY_SHIPPING);
+  const [savedShipping, setSavedShipping] = useState<ShippingSettings>(EMPTY_SHIPPING);
+  const [shippingState, setShippingState] = useState<SaveState>("idle");
+  const [shippingError, setShippingError] = useState("");
+
+  const [loadError, setLoadError] = useState("");
+
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       try {
         const res = await fetch("/api/shipping/settings");
         const data = await res.json();
-        if (data.ok) setShippingProviders(data.providers);
+        if (!cancelled && data.ok) setShippingProviders(data.providers);
       } catch {
-        // ignore
+        if (!cancelled) setLoadingProviders(false); // Estado vacío honesto; no marca configurado.
       } finally {
-        setLoadingProviders(false);
+        if (!cancelled) setLoadingProviders(false);
       }
     })();
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       try {
         const res = await fetch("/api/integrations/status");
         const data = await res.json();
-        if (data.ok) setIntegrations(data.integrations);
+        if (!cancelled && data.ok) setIntegrations(data.integrations);
       } catch {
-        // ignore
+        // Estado vacío; no se inventa conexión.
       } finally {
-        setLoadingIntegrations(false);
+        if (!cancelled) setLoadingIntegrations(false);
       }
     })();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let failed = false;
+
+      try {
+        const res = await fetch("/api/page-content/configuracion", { cache: "no-store" });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.message || "No se pudo cargar información general.");
+        const value = data.value && typeof data.value === "object" && !Array.isArray(data.value)
+          ? (data.value as Partial<GeneralSettings>)
+          : {};
+        const loadedGeneral: GeneralSettings = {
+          storeName: typeof value.storeName === "string" && value.storeName ? value.storeName : EMPTY_GENERAL.storeName,
+          tagline: typeof value.tagline === "string" ? value.tagline : EMPTY_GENERAL.tagline,
+          description: typeof value.description === "string" ? value.description : EMPTY_GENERAL.description,
+        };
+        if (!cancelled) {
+          setGeneral(loadedGeneral);
+          setSavedGeneral(loadedGeneral);
+        }
+      } catch (error) {
+        failed = true;
+        if (!cancelled) setLoadError(errorMessage(error, "No se pudo cargar información general."));
+      }
+
+      try {
+        const res = await fetch("/api/shipping/costs", { cache: "no-store" });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.message || "No se pudo cargar envíos.");
+        const loadedShipping: ShippingSettings = {
+          freeShipping: String(data.freeThreshold ?? EMPTY_SHIPPING.freeShipping),
+          shippingCost: String(data.defaultCost ?? EMPTY_SHIPPING.shippingCost),
+        };
+        if (!cancelled) {
+          setShipping(loadedShipping);
+          setSavedShipping(loadedShipping);
+        }
+      } catch (error) {
+        failed = true;
+        if (!cancelled) setLoadError(errorMessage(error, "No se pudo cargar envíos."));
+      }
+
+      if (!cancelled && !failed) setLoadError("");
+    })();
+    return () => { cancelled = true; };
   }, []);
 
   const toggleProvider = async (provider: string, enabled: boolean) => {
@@ -50,90 +174,103 @@ export default function AdminConfiguracionPage() {
         body: JSON.stringify({ provider, enabled }),
       });
       const data = await res.json();
-      if (!res.ok || !data.ok) {
-        showToast(data?.message || "No se pudo actualizar", "error");
-        return;
-      }
-      setShippingProviders((prev) =>
-        prev.map((p) => (p.id === provider ? { ...p, enabled } : p))
-      );
+      if (!res.ok || !data.ok) throw new Error(data?.message || "No se pudo actualizar");
+      setShippingProviders((prev) => prev.map((p) => (p.id === provider ? { ...p, enabled } : p)));
       showToast(enabled ? "Transportista habilitado" : "Transportista deshabilitado", "success");
-    } catch {
-      showToast("Error de red", "error");
+    } catch (error) {
+      showToast(errorMessage(error, "No se pudo actualizar"), "error");
     }
   };
 
-  const [config, setConfig] = useState<{
-    storeName: string;
-    tagline: string;
-    description: string;
-    whatsapp: string;
-    instagram: string;
-    contactEmail: string;
-    senderName: string;
-    emailSubject: string;
-    phone: string;
-    address: string;
-    city: string;
-    freeShipping: string;
-    shippingCost: string;
-  }>({
-    storeName: siteConfig.name as string,
-    tagline: siteConfig.tagline as string,
-    description: siteConfig.description as string,
-    whatsapp: siteConfig.whatsapp.number as string,
-    instagram: siteConfig.instagram.username as string,
-    contactEmail: "consultas@aventus.com",
-    senderName: "Aventus Perfumería",
-    emailSubject: "Nueva consulta desde la web",
-    phone: siteConfig.store.phone as string,
-    address: siteConfig.store.address as string,
-    city: siteConfig.store.city as string,
-    freeShipping: siteConfig.shipping.freeThreshold.toString(),
-    shippingCost: siteConfig.shipping.defaultCost.toString(),
-  });
+  const changedGeneral = useMemo(() => changedFields(general, savedGeneral, GENERAL_LABELS), [general, savedGeneral]);
+  const changedShipping = useMemo(() => changedFields(shipping, savedShipping, SHIPPING_LABELS), [shipping, savedShipping]);
 
-  // Cargar valores persistidos en el servidor. La copia local solo acelera el
-  // render; `create_order_atomic` lee `store_settings`, no confía en el navegador.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch("/api/shipping/costs", { cache: "no-store" });
-        const data = await res.json();
-        if (cancelled || !data?.ok) return;
-        setConfig((prev) => ({
-          ...prev,
-          freeShipping: String(data.freeThreshold ?? prev.freeShipping),
-          shippingCost: String(data.defaultCost ?? prev.shippingCost),
-        }));
-      } catch {
-        // Fallback local si no se puede leer servidor.
-        try {
-          const raw = localStorage.getItem("aventus-shipping-config");
-          if (!raw) return;
-          const saved = JSON.parse(raw) as { freeThreshold?: number; defaultCost?: number };
-          if (cancelled) return;
-          setConfig((prev) => ({
-            ...prev,
-            ...(typeof saved.freeThreshold === "number" ? { freeShipping: saved.freeThreshold.toString() } : {}),
-            ...(typeof saved.defaultCost === "number" ? { shippingCost: saved.defaultCost.toString() } : {}),
-          }));
-        } catch {
-          // ignore
-        }
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
+  const updateGeneral = <K extends keyof GeneralSettings>(key: K, value: GeneralSettings[K]) => {
+    setGeneral((prev) => ({ ...prev, [key]: value }));
+    setGeneralState("idle");
+    setGeneralError("");
+  };
 
-  const handleSave = async () => {
-    const free = Number(config.freeShipping);
-    const cost = Number(config.shippingCost);
-    if (!Number.isFinite(free) || free < 0 || !Number.isFinite(cost) || cost < 0) {
-      showToast("Los valores de envío deben ser números válidos y no negativos", "error");
+  const updateShipping = <K extends keyof ShippingSettings>(key: K, value: string) => {
+    setShipping((prev) => ({ ...prev, [key]: value }));
+    setShippingState("idle");
+    setShippingError("");
+  };
+
+  const handleSaveGeneral = async () => {
+    const storeName = general.storeName.trim();
+    if (!storeName) {
+      setGeneralState("error");
+      setGeneralError("El nombre del local no puede quedar vacío.");
       return;
     }
+    if (storeName.length > 120) {
+      setGeneralState("error");
+      setGeneralError("El nombre del local puede tener hasta 120 caracteres.");
+      return;
+    }
+    if (general.tagline.length > 180) {
+      setGeneralState("error");
+      setGeneralError("El tagline puede tener hasta 180 caracteres.");
+      return;
+    }
+    if (general.description.length > 500) {
+      setGeneralState("error");
+      setGeneralError("La descripción puede tener hasta 500 caracteres.");
+      return;
+    }
+
+    const nextGeneral = { ...general, storeName };
+    setGeneralState("saving");
+    setGeneralError("");
+    try {
+      // Releer + merge evita sobrescribir claves adicionales dentro de `page_content_configuracion`.
+      let current: Record<string, unknown> = {};
+      const currentRes = await fetch("/api/page-content/configuracion", { cache: "no-store" });
+      const currentData = await currentRes.json();
+      if (!currentRes.ok || !currentData.ok) throw new Error(currentData.message || "No se pudo verificar configuración actual.");
+      if (currentData.value && typeof currentData.value === "object" && !Array.isArray(currentData.value)) {
+        current = currentData.value as Record<string, unknown>;
+      }
+
+      const res = await fetch("/api/page-content/configuracion", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          value: {
+            ...current,
+            storeName: nextGeneral.storeName,
+            tagline: nextGeneral.tagline,
+            description: nextGeneral.description,
+          },
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.message || "No se pudo guardar.");
+
+      setGeneral(nextGeneral);
+      setSavedGeneral(nextGeneral);
+      setGeneralState("saved");
+      showToast("Información general guardada correctamente", "success");
+    } catch (error) {
+      const message = errorMessage(error, "No se pudo guardar.");
+      setGeneralState("error");
+      setGeneralError(message);
+      showToast(message, "error");
+    }
+  };
+
+  const handleSaveShipping = async () => {
+    const free = Number(shipping.freeShipping);
+    const cost = Number(shipping.shippingCost);
+    if (!Number.isFinite(free) || free < 0 || !Number.isFinite(cost) || cost < 0) {
+      setShippingState("error");
+      setShippingError("Los valores de envío deben ser números válidos y no negativos.");
+      return;
+    }
+
+    setShippingState("saving");
+    setShippingError("");
     try {
       const res = await fetch("/api/shipping/costs", {
         method: "PATCH",
@@ -142,35 +279,34 @@ export default function AdminConfiguracionPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) throw new Error(data.message || "No se pudo guardar.");
-      localStorage.setItem("aventus-shipping-config", JSON.stringify({ freeThreshold: free, defaultCost: cost }));
+
+      const saved = { freeShipping: String(free), shippingCost: String(cost) };
+      setShipping(saved);
+      setSavedShipping(saved);
+      setShippingState("saved");
+      try { localStorage.setItem("aventus-shipping-config", JSON.stringify({ freeThreshold: free, defaultCost: cost })); } catch { /* caché no es fuente de verdad */ }
       showToast("Configuración de envíos guardada correctamente", "success");
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "No se pudo guardar la configuración", "error");
+    } catch (error) {
+      const message = errorMessage(error, "No se pudo guardar la configuración.");
+      setShippingState("error");
+      setShippingError(message);
+      showToast(message, "error");
     }
   };
 
-  /**
-   * Fase D — exportación de respaldo (un clic). El catálogo sale de la capa
-   * db.ts (refleja el backend activo) y el carrito del navegador. El JSON
-   * resultante lo importa scripts/import-to-supabase.mjs (dry-run primero).
-   */
+  /** Exportación real admin-only, sin modificar registros. */
   const handleExportBackup = async () => {
     try {
       let products = dbProducts.getAll();
-      // El costo no viaja en el catálogo público. Para que el respaldo no lo
-      // pierda, se pide al endpoint autenticado y se combina solo en el dump.
       try {
         const res = await fetch("/api/admin/product-costs");
         const data = await res.json();
         if (data?.ok && data.costs) {
           const costs = data.costs as Record<string, number | null>;
-          products = products.map((p) => ({
-            ...p,
-            cost: p.id in costs ? costs[p.id] ?? undefined : p.cost,
-          }));
+          products = products.map((p) => ({ ...p, cost: p.id in costs ? costs[p.id] ?? undefined : p.cost }));
         }
       } catch {
-        // Backend local o sin sesión: el dump usa el costo que ya tenga en memoria.
+        // Backend local o sin sesión: usa costo que ya esté en memoria.
       }
 
       const dump = buildDump(
@@ -188,309 +324,146 @@ export default function AdminConfiguracionPage() {
       const filename = downloadDump(dump);
       showToast(`Respaldo ${filename}: ${describeDump(dump)}`, "success");
     } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : "No se pudo generar el respaldo",
-        "error"
-      );
+      showToast(errorMessage(error, "No se pudo generar el respaldo"), "error");
     }
   };
 
+  const inputClass = "w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500";
+  const labelClass = "block text-sm font-medium text-gray-700 mb-1";
+  const sectionClass = "bg-white rounded-xl border border-gray-200 shadow-sm p-6";
+  const buttonClass = "px-5 py-2.5 bg-gold-600 text-white font-medium rounded-lg hover:bg-gold-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors";
+
   return (
-    <div>
+    <div className="max-w-5xl mx-auto">
       <div className="mb-8">
         <h1 className="text-2xl font-bold text-gray-900">Configuración</h1>
-        <p className="text-sm text-gray-500 mt-1">
-          Configuración general del sitio
-        </p>
+        <p className="text-sm text-gray-500 mt-1">Información general, envíos, integraciones y respaldo.</p>
       </div>
+
+      {loadError && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{loadError}</p>}
 
       <div className="space-y-6">
-        {/* Información general */}
-        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
+        <section className={sectionClass}>
           <h2 className="text-lg font-semibold text-gray-900 mb-4">Información general</h2>
-          <p className="text-xs text-amber-700 mb-3">
-            Campos informativos por ahora no persistidos. El botón de esta pantalla guarda solo envíos. No se marca como guardado.
-          </p>
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Nombre del local</label>
-              <input
-                type="text"
-                value={config.storeName}
-                onChange={(e) => setConfig({ ...config, storeName: e.target.value })}
-                disabled
-                title="No persistido aquí. No se guarda con este botón."
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
-              />
+              <label htmlFor="storeName" className={labelClass}>{GENERAL_LABELS.storeName}</label>
+              <input id="storeName" type="text" value={general.storeName} onChange={(e) => updateGeneral("storeName", e.target.value)} className={inputClass} maxLength={120} />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Tagline</label>
-              <input
-                type="text"
-                value={config.tagline}
-                onChange={(e) => setConfig({ ...config, tagline: e.target.value })}
-                disabled
-                title="No persistido aquí. No se guarda con este botón."
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
-              />
+              <label htmlFor="tagline" className={labelClass}>{GENERAL_LABELS.tagline}</label>
+              <input id="tagline" type="text" value={general.tagline} onChange={(e) => updateGeneral("tagline", e.target.value)} className={inputClass} maxLength={180} />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Descripción</label>
-              <textarea
-                value={config.description}
-                onChange={(e) => setConfig({ ...config, description: e.target.value })}
-                rows={3}
-                disabled
-                title="No persistido aquí. No se guarda con este botón."
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
-              />
+              <label htmlFor="description" className={labelClass}>{GENERAL_LABELS.description}</label>
+              <textarea id="description" value={general.description} onChange={(e) => updateGeneral("description", e.target.value)} rows={3} className={inputClass} maxLength={500} />
             </div>
           </div>
-        </div>
+          <SaveFooter
+            state={generalState}
+            error={generalError}
+            changed={changedGeneral}
+            onSave={handleSaveGeneral}
+            buttonClass={buttonClass}
+            buttonLabel="Guardar información general"
+            disabled={changedGeneral.length === 0 && generalState !== "error"}
+          />
+        </section>
 
-        {/* Contacto */}
-        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
-          <h2 className="text-lg font-semibold text-gray-900 mb-4">Contacto</h2>
-          <p className="text-xs text-amber-700 mb-3">
-            Estos campos no se guardan aquí. Usá <strong>Contacto</strong> para los datos públicos reales; otros canales requieren conexión explícita.
-          </p>
-          <div className="space-y-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Email receptor de consultas
-              </label>
-              <input
-                type="email"
-                value={config.contactEmail}
-                onChange={(e) => setConfig({ ...config, contactEmail: e.target.value })}
-                disabled
-                title="No persistido aquí. Usá /admin/contacto para editar el contenido público de Contacto."
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
-                placeholder="consultas@aventus.com"
-              />
-              <p className="text-xs text-gray-500 mt-1">
-                No conectado por aquí. El destino real de consultas se administra en Contacto / `page_content_contacto`.
-              </p>
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Nombre del remitente
-              </label>
-              <input
-                type="text"
-                value={config.senderName}
-                onChange={(e) => setConfig({ ...config, senderName: e.target.value })}
-                disabled
-                title="No persistido aquí."
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Asunto predeterminado
-              </label>
-              <input
-                type="text"
-                value={config.emailSubject}
-                onChange={(e) => setConfig({ ...config, emailSubject: e.target.value })}
-                disabled
-                title="No persistido aquí."
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
-              />
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-4 mt-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">WhatsApp</label>
-              <input
-                type="text"
-                value={config.whatsapp}
-                onChange={(e) => setConfig({ ...config, whatsapp: e.target.value })}
-                disabled
-                title="No persistido aquí. Usá Contacto."
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Instagram</label>
-              <input
-                type="text"
-                value={config.instagram}
-                onChange={(e) => setConfig({ ...config, instagram: e.target.value })}
-                disabled
-                title="No persistido aquí. Usá Contacto."
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Teléfono</label>
-              <input
-                type="tel"
-                value={config.phone}
-                onChange={(e) => setConfig({ ...config, phone: e.target.value })}
-                disabled
-                title="No persistido aquí. Usá Contacto."
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Local */}
-        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
-          <h2 className="text-lg font-semibold text-gray-900 mb-4">Local físico</h2>
-          <p className="text-xs text-amber-700 mb-3">
-            Campos informativos por ahora no persistidos; el contenido público editable está en Contacto.
-          </p>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Dirección</label>
-              <input
-                type="text"
-                value={config.address}
-                onChange={(e) => setConfig({ ...config, address: e.target.value })}
-                disabled
-                title="No persistido aquí. Usá Contacto."
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Ciudad</label>
-              <input
-                type="text"
-                value={config.city}
-                onChange={(e) => setConfig({ ...config, city: e.target.value })}
-                disabled
-                title="No persistido aquí."
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-500"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Envíos */}
-        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
+        <section className={sectionClass}>
           <h2 className="text-lg font-semibold text-gray-900 mb-4">Envíos</h2>
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Envío gratis desde ($)</label>
-              <input
-                type="number"
-                value={config.freeShipping}
-                onChange={(e) => setConfig({ ...config, freeShipping: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
-              />
+              <label htmlFor="freeShipping" className={labelClass}>Envío gratis desde ($)</label>
+              <input id="freeShipping" type="number" min={0} step={1} value={shipping.freeShipping} onChange={(e) => updateShipping("freeShipping", e.target.value)} className={inputClass} />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Costo de envío ($)</label>
-              <input
-                type="number"
-                value={config.shippingCost}
-                onChange={(e) => setConfig({ ...config, shippingCost: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gold-500"
-              />
+              <label htmlFor="shippingCost" className={labelClass}>Costo de envío ($)</label>
+              <input id="shippingCost" type="number" min={0} step={1} value={shipping.shippingCost} onChange={(e) => updateShipping("shippingCost", e.target.value)} className={inputClass} />
             </div>
           </div>
-        </div>
+          <SaveFooter
+            state={shippingState}
+            error={shippingError}
+            changed={changedShipping}
+            onSave={handleSaveShipping}
+            buttonClass={buttonClass}
+            buttonLabel="Guardar envíos"
+            disabled={changedShipping.length === 0 && shippingState !== "error"}
+          />
+        </section>
 
-        {/* Estado de integraciones */}
-        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
+        <section className={sectionClass}>
           <h2 className="text-lg font-semibold text-gray-900 mb-4">Estado de integraciones</h2>
-          <p className="text-sm text-gray-500 mb-4">
-            Muestra qué servicios externos están configurados en el servidor.
-          </p>
-          {loadingIntegrations ? (
-            <p className="text-sm text-gray-500">Cargando...</p>
-          ) : (
+          <p className="text-sm text-gray-500 mb-4">Muestra qué servicios externos están configurados en el servidor.</p>
+          {loadingIntegrations ? <p className="text-sm text-gray-500">Cargando...</p> : integrations.length === 0 ? <p className="text-sm text-gray-500">No se pudo verificar integraciones.</p> : (
             <div className="space-y-3">
               {integrations.map((i) => (
-                <div key={i.id} className="flex items-start justify-between p-3 border border-gray-200 rounded-lg">
-                  <div>
-                    <p className="font-medium text-gray-900">{i.name}</p>
-                    <p className="text-xs text-gray-500 mt-1">{i.details}</p>
-                  </div>
-                  <span
-                    className={`px-3 py-1 text-xs font-medium rounded-full ${
-                      i.configured ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"
-                    }`}
-                  >
-                    {i.configured ? "Configurado" : "Pendiente"}
-                  </span>
+                <div key={i.id} className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-3 border border-gray-200 rounded-lg">
+                  <div className="min-w-0"><p className="font-medium text-gray-900">{i.name}</p><p className="text-xs text-gray-500 mt-1">{i.details}</p></div>
+                  <span className={`shrink-0 px-3 py-1 text-xs font-medium rounded-full ${i.configured ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"}`}>{i.configured ? "Configurado" : "Pendiente"}</span>
                 </div>
               ))}
             </div>
           )}
-        </div>
+        </section>
 
-        {/* Transportistas */}
-        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
+        <section className={sectionClass}>
           <h2 className="text-lg font-semibold text-gray-900 mb-4">Transportistas de envío</h2>
-          <p className="text-sm text-gray-500 mb-4">
-            Habilitá o deshabilitá cada transportista. Los deshabilitados no aparecen en el checkout.
-            La configuración de credenciales se hace por variables de entorno.
-          </p>
-          {loadingProviders ? (
-            <p className="text-sm text-gray-500">Cargando...</p>
-          ) : shippingProviders.length === 0 ? (
-            <p className="text-sm text-gray-500">No hay transportistas configurados.</p>
-          ) : (
+          <p className="text-sm text-gray-500 mb-4">Habilitá o deshabilitá cada transportista. Los deshabilitados no aparecen en el checkout. Las credenciales se administran en el servidor.</p>
+          {loadingProviders ? <p className="text-sm text-gray-500">Cargando...</p> : shippingProviders.length === 0 ? <p className="text-sm text-gray-500">No hay transportistas configurados.</p> : (
             <div className="space-y-3">
               {shippingProviders.map((p) => (
-                <div key={p.id} className="flex items-center justify-between p-3 border border-gray-200 rounded-lg">
-                  <div>
-                    <p className="font-medium text-gray-900">{p.name}</p>
-                    <p className="text-xs text-gray-500">
-                      {p.configured ? "Credenciales configuradas" : "Sin credenciales (configurar env vars)"}
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => toggleProvider(p.id, !p.enabled)}
-                    className={`px-4 py-2 text-sm font-medium rounded-lg transition-colors ${
-                      p.enabled
-                        ? "bg-green-100 text-green-700 hover:bg-green-200"
-                        : "bg-gray-100 text-gray-600 hover:bg-gray-200"
-                    }`}
-                  >
-                    {p.enabled ? "Habilitado" : "Deshabilitado"}
-                  </button>
+                <div key={p.id} className="flex flex-col sm:flex-row items-center justify-between gap-3 p-3 border border-gray-200 rounded-lg">
+                  <div className="min-w-0"><p className="font-medium text-gray-900">{p.name}</p><p className="text-xs text-gray-500">{p.configured ? "Credenciales configuradas" : "Sin credenciales"}</p></div>
+                  <button type="button" onClick={() => { void toggleProvider(p.id, !p.enabled); }} className={`px-4 py-2 text-sm font-medium rounded-lg transition-colors ${p.enabled ? "bg-green-100 text-green-700 hover:bg-green-200" : "bg-gray-100 text-gray-600 hover:bg-gray-200"}`}>{p.enabled ? "Habilitado" : "Deshabilitado"}</button>
                 </div>
               ))}
             </div>
           )}
-        </div>
+        </section>
 
-        {/* Respaldo de datos (Fase D) */}
-        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
+        <section className={sectionClass}>
           <h2 className="text-lg font-semibold text-gray-900 mb-1">Respaldo de datos</h2>
-          <p className="text-sm text-gray-500 mb-4">
-            Exporta catálogo, pedidos, home y carrito a un archivo JSON, listo para
-            importarlo a Supabase con el script{" "}
-            <code className="text-xs bg-gray-100 px-1 rounded">scripts/import-to-supabase.mjs</code>.
-            El import primero corre en modo dry-run (sin escribir nada).
-          </p>
+          <p className="text-sm text-gray-500 mb-4">Descarga un respaldo JSON de catálogo, pedidos, home y carrito. No modifica datos.</p>
           <div className="flex flex-wrap items-center gap-3">
-            <button
-              onClick={handleExportBackup}
-              className="px-6 py-3 bg-gold-600 text-white font-medium rounded-lg hover:bg-gold-700 transition-colors"
-            >
-              Exportar respaldo (JSON)
-            </button>
-            <span className="text-xs text-gray-400">
-              Backend activo: {getDataBackend()}
-            </span>
+            <button type="button" onClick={() => { void handleExportBackup(); }} className="px-5 py-3 bg-gold-600 text-white font-medium rounded-lg hover:bg-gold-700 transition-colors">Exportar respaldo (JSON)</button>
+            <span className="text-xs text-gray-500">Backend activo: {getDataBackend()}</span>
           </div>
-        </div>
+        </section>
 
-        <p className="text-xs text-gray-500">
-          Este botón guarda <strong>solo envíos</strong>. Contenido de Nosotros y Contacto se administra en sus pantallas; no hay ajustes fantasma.
-        </p>
-        <button
-          onClick={handleSave}
-          className="px-6 py-3 bg-gold-600 text-white font-medium rounded-lg hover:bg-gold-700 transition-colors"
-        >
-          Guardar envíos
-        </button>
+        <p className="text-sm text-gray-500">Información de contacto se administra en <strong>Contacto</strong>; información institucional en <strong>Nosotros</strong>.</p>
       </div>
+    </div>
+  );
+}
+
+function SaveFooter({
+  state,
+  error,
+  changed,
+  onSave,
+  buttonClass,
+  buttonLabel,
+  disabled,
+}: {
+  state: SaveState;
+  error: string;
+  changed: string[];
+  onSave: () => void | Promise<void>;
+  buttonClass: string;
+  buttonLabel: string;
+  disabled: boolean;
+}) {
+  return (
+    <div className="mt-5 border-t border-gray-100 pt-4">
+      <div className="min-h-5 mb-3 text-xs">
+        {changed.length > 0 ? <p className="text-amber-700">Campos modificados: {changed.join(", ")}</p> : state === "saved" ? <p className="text-green-700">Guardado correctamente.</p> : <p className="text-gray-400">Sin cambios pendientes.</p>}
+      </div>
+      {error && <p role="alert" className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+      <button type="button" onClick={() => { void onSave(); }} disabled={state === "saving" || disabled} className={buttonClass}>
+        {state === "saving" ? "Guardando..." : buttonLabel}
+      </button>
     </div>
   );
 }

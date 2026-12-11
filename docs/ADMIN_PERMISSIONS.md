@@ -37,7 +37,8 @@ Empleado recibe `403`, no `service_role`, no `cost_cents`, no márgenes. Admin n
 | `GET /api/shipping/costs` | Sí | Sí | Sí | Sí |
 | `PATCH /api/shipping/costs` | Sí | No | No | No |
 | `/api/emails/send`, `/api/integrations/status` | Sí | No | No | No |
-| `/api/page-content/[key]` escritura | Sí | Sí (claves permitidas) | No | No |
+| `/api/page-content/[key]` escritura Contacto/Nosotros | Sí | Sí (claves permitidas) | No | No |
+| `/api/page-content/configuracion` escritura | Sí | No | No | No |
 
 ## Empleado bloqueado de inyectar
 

@@ -4,30 +4,34 @@ import { useState, useCallback } from "react";
 
 interface SearchBarProps {
   onSearch: (query: string) => void;
+  /** Valor controlado. Si se omite, conserva el estado interno heredado. */
+  value?: string;
   placeholder?: string;
   className?: string;
 }
 
 export default function SearchBar({
   onSearch,
+  value,
   placeholder = "Buscar perfumes, marcas, notas...",
   className = "",
 }: SearchBarProps) {
-  const [query, setQuery] = useState("");
+  const [internalQuery, setInternalQuery] = useState("");
+  const query = value ?? internalQuery;
 
   const handleChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
-      const value = e.target.value;
-      setQuery(value);
-      onSearch(value);
+      const nextValue = e.target.value;
+      if (value === undefined) setInternalQuery(nextValue);
+      onSearch(nextValue);
     },
-    [onSearch]
+    [onSearch, value]
   );
 
   const handleClear = useCallback(() => {
-    setQuery("");
+    if (value === undefined) setInternalQuery("");
     onSearch("");
-  }, [onSearch]);
+  }, [onSearch, value]);
 
   return (
     <div className={`relative ${className}`}>
@@ -51,11 +55,13 @@ export default function SearchBar({
         value={query}
         onChange={handleChange}
         placeholder={placeholder}
-        className="w-full pl-12 pr-10 py-3.5 bg-white border border-charcoal-200 text-charcoal-900 placeholder-charcoal-400 focus:outline-none focus:border-gold-500 transition-colors duration-200"
+        className="w-full min-w-0 pl-12 pr-10 py-3.5 bg-white border border-charcoal-200 text-charcoal-900 placeholder-charcoal-400 focus:outline-none focus:border-gold-500 transition-colors duration-200"
       />
       {query && (
         <button
+          type="button"
           onClick={handleClear}
+          aria-label="Limpiar búsqueda"
           className="absolute inset-y-0 right-0 pr-4 flex items-center text-charcoal-400 hover:text-charcoal-600 transition-colors"
         >
           <svg

@@ -50,6 +50,61 @@ function buildInitialFilters(products: Product[]): FilterState {
   return { ...baseFilters, priceRange: getPriceRange(products) };
 }
 
+/**
+ * Componentes estables, fuera de `PerfumesClient`.
+ *
+ * Definirlos dentro del render crearía tipos de componente nuevos en cada
+ * actualización. React los remontaría, perdiendo scroll interno, estado y foco
+ * de los controles al filtrar. Mantener sus identidades estables conserva el
+ * DOM; el estado comercial sigue viviendo exclusivamente en `PerfumesClient`.
+ */
+function FilterSection({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="w-full border-b border-charcoal-100 pb-6 mb-6">
+      <h3 className="text-sm font-medium tracking-widest uppercase text-charcoal-900 mb-4">
+        {title}
+      </h3>
+      {children}
+    </section>
+  );
+}
+
+function CheckboxItem({
+  label,
+  checked,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: () => void;
+}) {
+  return (
+    <label
+      className={`flex w-full min-w-0 cursor-pointer items-start gap-3 rounded-sm px-1.5 py-2 transition-colors ${
+        checked
+          ? "bg-gold-50 text-charcoal-950"
+          : "text-charcoal-600 hover:text-charcoal-900 hover:bg-cream-100"
+      }`}
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={onChange}
+        className="mt-0.5 h-4 w-4 shrink-0 border border-charcoal-300 rounded-sm accent-gold-600"
+      />
+      <span className="min-w-0 flex-1 break-words text-sm leading-snug transition-colors">
+        {label}
+      </span>
+    </label>
+  );
+}
+
 export default function PerfumesClient({
   products,
   genders,
@@ -170,6 +225,12 @@ export default function PerfumesClient({
     (filters.onlyNew ? 1 : 0) +
     (filters.onlyInStock ? 1 : 0);
 
+  const hasSearchFilter = filters.search.trim().length > 0;
+  const hasPriceFilter =
+    filters.priceRange[0] !== minPrice || filters.priceRange[1] !== maxPrice;
+  const hasAnyFilters =
+    activeFiltersCount > 0 || hasSearchFilter || hasPriceFilter;
+
   const sortOptions: { value: SortOption; label: string }[] = [
     { value: "featured", label: "Destacados" },
     { value: "best-sellers", label: "Más vendidos" },
@@ -178,48 +239,12 @@ export default function PerfumesClient({
     { value: "newest", label: "Más recientes" },
   ];
 
-  const FilterSection = ({
-    title,
-    children,
-  }: {
-    title: string;
-    children: React.ReactNode;
-  }) => (
-    <div className="border-b border-charcoal-100 pb-6 mb-6">
-      <h3 className="text-sm font-medium tracking-widest uppercase text-charcoal-900 mb-4">
-        {title}
-      </h3>
-      {children}
-    </div>
-  );
-
-  const CheckboxItem = ({
-    label,
-    checked,
-    onChange,
-  }: {
-    label: string;
-    checked: boolean;
-    onChange: () => void;
-  }) => (
-    <label className="flex items-center gap-3 py-1.5 cursor-pointer group">
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={onChange}
-        className="w-4 h-4 border border-charcoal-300 rounded-sm accent-gold-600"
-      />
-      <span className="text-sm text-charcoal-600 group-hover:text-charcoal-900 transition-colors">
-        {label}
-      </span>
-    </label>
-  );
-
   const FiltersContent = (
-    <div>
+    <div className="w-full min-w-0">
       {/* Search */}
       <FilterSection title="Buscar">
         <SearchBar
+          value={filters.search}
           onSearch={(q) => updateFilter("search", q)}
           placeholder="Buscar perfumes..."
         />
@@ -330,12 +355,14 @@ export default function PerfumesClient({
       </FilterSection>
 
       {/* Reset */}
-      {activeFiltersCount > 0 && (
+      {hasAnyFilters && (
         <button
+          type="button"
           onClick={resetFilters}
-          className="w-full py-3 border border-charcoal-200 text-sm font-medium tracking-wide text-charcoal-600 hover:border-charcoal-900 hover:text-charcoal-900 transition-all"
+          className="w-full rounded-sm border border-charcoal-200 px-4 py-3 text-sm font-medium tracking-wide text-charcoal-600 transition-all hover:border-charcoal-900 hover:text-charcoal-900"
         >
-          Limpiar filtros ({activeFiltersCount})
+          Limpiar filtros
+          {activeFiltersCount > 0 ? ` (${activeFiltersCount})` : ""}
         </button>
       )}
     </div>
@@ -357,11 +384,11 @@ export default function PerfumesClient({
         </div>
       </div>
 
-      <div className="container-aventus py-12">
-        <div className="flex flex-col lg:flex-row gap-12">
+      <div className="mx-auto max-w-[100rem] px-4 py-12 sm:px-6 lg:px-8">
+        <div className="flex flex-col gap-8 lg:flex-row">
           {/* Sidebar Filters (Desktop) - Independent scroll */}
-          <aside className="hidden lg:block w-64 flex-shrink-0">
-            <div className="sticky top-28 max-h-[calc(100vh-8rem)] overflow-y-auto pr-2 scrollbar-thin">
+          <aside className="hidden w-[22rem] flex-shrink-0 lg:block">
+            <div className="sticky top-28 max-h-[calc(100vh-8rem)] overflow-y-auto pr-3 scrollbar-thin">
               {FiltersContent}
             </div>
           </aside>
@@ -369,12 +396,13 @@ export default function PerfumesClient({
           {/* Main Content - Independent scroll */}
           <div className="flex-1 lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto lg:pr-2 lg:scrollbar-thin">
             {/* Toolbar */}
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-8">
-              <div className="flex items-center gap-4">
+            <div className="mb-8 flex w-full flex-col items-stretch justify-between gap-4 sm:flex-row sm:items-center">
+              <div className="flex min-w-0 items-center gap-4">
                 {/* Mobile filter button */}
                 <button
+                  type="button"
                   onClick={() => setIsMobileFiltersOpen(true)}
-                  className="lg:hidden flex items-center gap-2 px-4 py-2.5 border border-charcoal-200 text-sm font-medium text-charcoal-700 hover:border-charcoal-900 transition-colors"
+                  className="flex shrink-0 items-center gap-2 border border-charcoal-200 px-4 py-2.5 text-sm font-medium text-charcoal-700 transition-colors hover:border-charcoal-900 lg:hidden"
                 >
                   <svg
                     className="w-4 h-4"
@@ -406,14 +434,16 @@ export default function PerfumesClient({
               </div>
 
               {/* Sort */}
-              <div className="flex items-center gap-3">
-                <label className="text-sm text-charcoal-600">Ordenar:</label>
+              <div className="flex w-full min-w-0 items-center gap-3 sm:w-auto">
+                <label className="shrink-0 text-sm text-charcoal-600">
+                  Ordenar:
+                </label>
                 <select
                   value={filters.sortBy}
                   onChange={(e) =>
                     updateFilter("sortBy", e.target.value as SortOption)
                   }
-                  className="px-3 py-2 border border-charcoal-200 text-sm text-charcoal-900 bg-white focus:outline-none focus:border-gold-500"
+                  className="w-full min-w-[14rem] max-w-full border border-charcoal-200 bg-white px-3 py-2.5 text-sm text-charcoal-900 focus:outline-none focus:border-gold-500 sm:w-[15rem]"
                 >
                   {sortOptions.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -431,11 +461,18 @@ export default function PerfumesClient({
                   className="absolute inset-0 bg-charcoal-950/50"
                   onClick={() => setIsMobileFiltersOpen(false)}
                 />
-                <div className="absolute top-0 left-0 bottom-0 w-full max-w-sm bg-cream-50 overflow-y-auto p-6">
-                  <div className="flex items-center justify-between mb-6">
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Filtros"
+                  className="absolute bottom-0 left-0 top-0 w-[min(100%,32rem)] overflow-y-auto bg-cream-50 p-4 overscroll-contain sm:p-6"
+                >
+                  <div className="mb-6 flex items-center justify-between">
                     <h2 className="font-serif text-xl">Filtros</h2>
                     <button
+                      type="button"
                       onClick={() => setIsMobileFiltersOpen(false)}
+                      aria-label="Cerrar filtros"
                       className="p-2 text-charcoal-600"
                     >
                       <svg

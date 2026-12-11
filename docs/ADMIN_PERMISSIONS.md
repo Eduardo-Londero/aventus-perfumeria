@@ -34,6 +34,8 @@ Empleado recibe `403`, no `service_role`, no `cost_cents`, no márgenes. Admin n
 | `/api/admin/resources`, `/api/admin/low-stock` lectura | Sí | Sí en `low-stock`; `resources` admin | No | No |
 | `PATCH /api/admin/low-stock` | Sí | No | No | No |
 | `/api/shipping/settings`, shipping provider config | Sí | No | No | No |
+| `GET /api/shipping/costs` | Sí | Sí | Sí | Sí |
+| `PATCH /api/shipping/costs` | Sí | No | No | No |
 | `/api/emails/send`, `/api/integrations/status` | Sí | No | No | No |
 | `/api/page-content/[key]` escritura | Sí | Sí (claves permitidas) | No | No |
 

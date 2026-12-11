@@ -11,6 +11,7 @@ No se editan migraciones históricas aplicadas. No se borran datos. No se aplica
 5. `20261210_0024_order_phone_effective_field.sql`
 6. `20261210_0025_media_lifecycle.sql`
 7. `20261210_0026_product_cost_history_trigger_after_insert.sql`
+8. `20261210_0027_shipping_costs_store_settings.sql`
 
 ### Base histórica previa
 - `0001`–`0019` deben estar aplicadas antes de `0020`.
@@ -61,5 +62,12 @@ No se editan migraciones históricas aplicadas. No se borran datos. No se aplica
 - FK histórico; producto nuevo con costo no falla.
 - No duplica historial.
 
+### `0027`
+- `shipping_free_threshold` = pesos; envío gratis desde. Default `200000`.
+- `shipping_default_cost` = pesos; costo de envío. Default `2500`.
+- `create_order_atomic` lee `store_settings`, convierte pesos→centavos.
+- Patch aditivo con `pg_get_functiondef` + inserción + `EXECUTE`; no reescribe resto de la función.
+- `/api/shipping/costs`; `PATCH` admin + auditoría; GET público no sensible.
+
 ## Reversión
-No hay `.down` para `0024`–`0026`. No aplicar reversa automática. Requiere backup + plan de restauración + revisión. No hacer `DROP TABLE`, `TRUNCATE`, `DELETE`, `DROP COLUMN` sin autorización.
+No hay `.down` para `0024`–`0027`. No aplicar reversa automática. Requiere backup + plan de restauración + revisión. No hacer `DROP TABLE`, `TRUNCATE`, `DELETE`, `DROP COLUMN` sin autorización.

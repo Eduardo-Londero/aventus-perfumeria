@@ -93,25 +93,41 @@ export default function AdminConfiguracionPage() {
     shippingCost: siteConfig.shipping.defaultCost.toString(),
   });
 
-  // Cargar valores de envío guardados en este navegador.
+  // Cargar valores persistidos en el servidor. La copia local solo acelera el
+  // render; `create_order_atomic` lee `store_settings`, no confía en el navegador.
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem("aventus-shipping-config");
-      if (!raw) return;
-      const saved = JSON.parse(raw) as { freeThreshold?: number; defaultCost?: number };
-      setConfig((prev) => ({
-        ...prev,
-        ...(typeof saved.freeThreshold === "number" ? { freeShipping: saved.freeThreshold.toString() } : {}),
-        ...(typeof saved.defaultCost === "number" ? { shippingCost: saved.defaultCost.toString() } : {}),
-      }));
-    } catch {
-      // ignore
-    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/shipping/costs", { cache: "no-store" });
+        const data = await res.json();
+        if (cancelled || !data?.ok) return;
+        setConfig((prev) => ({
+          ...prev,
+          freeShipping: String(data.freeThreshold ?? prev.freeShipping),
+          shippingCost: String(data.defaultCost ?? prev.shippingCost),
+        }));
+      } catch {
+        // Fallback local si no se puede leer servidor.
+        try {
+          const raw = localStorage.getItem("aventus-shipping-config");
+          if (!raw) return;
+          const saved = JSON.parse(raw) as { freeThreshold?: number; defaultCost?: number };
+          if (cancelled) return;
+          setConfig((prev) => ({
+            ...prev,
+            ...(typeof saved.freeThreshold === "number" ? { freeShipping: saved.freeThreshold.toString() } : {}),
+            ...(typeof saved.defaultCost === "number" ? { shippingCost: saved.defaultCost.toString() } : {}),
+          }));
+        } catch {
+          // ignore
+        }
+      }
+    })();
+    return () => { cancelled = true; };
   }, []);
 
-  const handleSave = () => {
-    // Persistir la configuración de envíos en localStorage para que el motor
-    // de precios (src/lib/pricing.ts) y el checkout la tomen de inmediato.
+  const handleSave = async () => {
     const free = Number(config.freeShipping);
     const cost = Number(config.shippingCost);
     if (!Number.isFinite(free) || free < 0 || !Number.isFinite(cost) || cost < 0) {
@@ -119,12 +135,18 @@ export default function AdminConfiguracionPage() {
       return;
     }
     try {
+      const res = await fetch("/api/shipping/costs", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ freeThreshold: free, defaultCost: cost }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.message || "No se pudo guardar.");
       localStorage.setItem("aventus-shipping-config", JSON.stringify({ freeThreshold: free, defaultCost: cost }));
-    } catch {
-      showToast("No se pudo guardar la configuración", "error");
-      return;
+      showToast("Configuración de envíos guardada correctamente", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "No se pudo guardar la configuración", "error");
     }
-    showToast("Configuración de envíos guardada correctamente", "success");
   };
 
   /**

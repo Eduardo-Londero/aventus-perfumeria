@@ -45,7 +45,7 @@ No afirmamos smoke test desplegado en Vercel.
 | 11 Vía Cargo | **Manual** transportista + tracking | **Automático bloqueado**: no API oficial + credenciales + sandbox. |
 | 12 Auditoría | `audit_log` + RLS + append-only + actor + antes/después + filtros + panel + instrumentación + reembolso + sanitization | No verificación exhaustiva acción por acción en producción; no exportación. |
 | 13 Margen de ganancia | Rename; admin-only; snapshots; no current-cost fallback; incompletos; per product + API + UI; cost history trigger | No recorrido final completo periodos + históricos + export. |
-| 14 Seguridad/CMS/Cierre | Auth; RLS; roles; permisos; secrets; Contacto/Nosotros real; Contacto público real; config limpia; append-only | Responsive/Lighthouse; docs checklist; producción; no disable claimed fields all persisted; no full backup. |
+| 14 Seguridad/CMS/Cierre | Auth; RLS; roles; permisos; secrets; Contacto/Nosotros real; Contacto público real; config limpia; shipping costs persistidos `shipping_free_threshold` + `shipping_default_cost`; `/api/shipping/costs`; `create_order_atomic`; append-only | Responsive/Lighthouse; docs checklist; producción; no disable claimed fields all persisted; no full backup. |
 
 ## Concurrencia real
 
@@ -77,5 +77,6 @@ Aplicadas:
 - `0024_order_phone_effective_field`
 - `0025_media_lifecycle`
 - `0026_product_cost_history_trigger_after_insert`
+- `0027_shipping_costs_store_settings`
 
 No se eliminaron datos. No se aplicaron pagos. No se aplicaron migraciones no revisadas.

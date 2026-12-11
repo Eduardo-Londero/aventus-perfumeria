@@ -48,6 +48,30 @@ function getShippingConfig(): { freeThreshold: number; defaultCost: number } {
   };
 }
 
+/**
+ * Sincroniza el render de checkout con `store_settings`. La autoridad de cobro
+ * sigue siendo `create_order_atomic`; localStorage solo acelera el total shown.
+ */
+export async function syncShippingConfigFromServer(): Promise<{
+  freeThreshold: number;
+  defaultCost: number;
+} | null> {
+  try {
+    const res = await fetch("/api/shipping/costs", { cache: "no-store" });
+    const data = (await res.json()) as { ok?: boolean; freeThreshold?: number; defaultCost?: number };
+    if (!res.ok || !data.ok) return null;
+    if (typeof data.freeThreshold !== "number" || typeof data.defaultCost !== "number") return null;
+    const freeThreshold = data.freeThreshold;
+    const defaultCost = data.defaultCost;
+    if (typeof window !== "undefined") {
+      localStorage.setItem("aventus-shipping-config", JSON.stringify({ freeThreshold, defaultCost }));
+    }
+    return { freeThreshold, defaultCost };
+  } catch {
+    return null;
+  }
+}
+
 export type DeliveryMethod = "retiro" | "envio";
 
 export interface PricedLine {

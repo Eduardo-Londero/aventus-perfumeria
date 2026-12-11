@@ -11,7 +11,7 @@ import { useToast } from "@/context/ToastContext";
 import { useOrders } from "@/context/OrdersContext";
 import { useAuth } from "@/context/AuthContext";
 import { formatPrice, generateWhatsAppUrl } from "@/config/site";
-import { computeShipping, computeSubtotal, findStockIssues } from "@/lib/pricing";
+import { computeShipping, computeSubtotal, findStockIssues, syncShippingConfigFromServer } from "@/lib/pricing";
 import { dbProducts, onBackendReady } from "@/lib/db";
 import { hasSupabasePublicConfig, getSupabase } from "@/lib/supabaseClient";
 import { listAddresses, type Address } from "@/lib/addresses";
@@ -71,6 +71,11 @@ export default function CheckoutPage() {
    */
   const [catalogVersion, setCatalogVersion] = useState(0);
   useEffect(() => onBackendReady(() => setCatalogVersion((v) => v + 1)), []);
+  useEffect(() => {
+    void syncShippingConfigFromServer().then((synced) => {
+      if (synced) setCatalogVersion((v) => v + 1);
+    });
+  }, []);
 
   useEffect(() => {
     if (!user || !hasSupabasePublicConfig()) return;

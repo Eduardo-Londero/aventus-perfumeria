@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Image from "next/image";
 import { useToast } from "@/context/ToastContext";
@@ -23,17 +23,101 @@ const PAYMENT_LABELS: Record<string, string> = {
   refunded: "Reembolsado",
   expired: "Cancelado",
   discrepancy: "Discrepancia",
-  rejected: "Rechazado",
+  rejected: "Rechazo",
 };
 
 const SHIPPING_LABELS: Record<string, string> = {
-  sin_preparar: "Sin preparar",
-  preparando: "Preparando",
+  sin_preparar: "Pedido no concretado",
+  preparando: "Pedido preparando",
   despachado: "Despachado",
   en_transito: "En tránsito",
   entregado: "Entregado",
   problema: "Problema",
 };
+
+type OrderFlowState =
+  | "sin_preparar"
+  | "preparando"
+  | "despachado"
+  | "en_transito"
+  | "entregado"
+  | "problema"
+  | "cancelado";
+
+const ORDER_FLOW_OPTIONS: { value: OrderFlowState; label: string }[] = [
+  { value: "sin_preparar", label: "Pedido no concretado" },
+  { value: "preparando", label: "Pedido preparando" },
+  { value: "despachado", label: "Despachado" },
+  { value: "en_transito", label: "En tránsito" },
+  { value: "entregado", label: "Entregado" },
+  { value: "problema", label: "Problema" },
+  // Compatibilidad con pedidos existentes; no forma parte de los seis estados logísticos nuevos.
+  { value: "cancelado", label: "Pedido cancelado" },
+];
+
+const ORDER_FLOW_COLORS: Record<OrderFlowState, string> = {
+  sin_preparar: "bg-gray-100 text-gray-600",
+  preparando: "bg-blue-100 text-blue-700",
+  despachado: "bg-indigo-100 text-indigo-700",
+  en_transito: "bg-amber-100 text-amber-700",
+  entregado: "bg-green-100 text-green-700",
+  problema: "bg-red-100 text-red-700",
+  cancelado: "bg-gray-200 text-gray-500",
+};
+
+function orderFlowState(order: Order): OrderFlowState {
+  if (order.status === "cancelado") return "cancelado";
+  const shipping = order.shippingStatus;
+  return ORDER_FLOW_OPTIONS.some((opt) => opt.value === shipping && opt.value !== "cancelado")
+    ? (shipping as OrderFlowState)
+    : "sin_preparar";
+}
+
+function formatDateTime(value?: string | null): string {
+  return value ? new Date(value).toLocaleString("es-AR") : "-";
+}
+
+function shippingDeliveredAt(order: Order): string | null {
+  const events = (order.activityHistory ?? [])
+    .filter((event) => event.eventType === "shipping_status_changed" && event.newValue === "entregado")
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return events.at(-1)?.createdAt ?? null;
+}
+
+function paymentEventLabel(eventType: string): string {
+  const labels: Record<string, string> = {
+    payment_status_changed: "Cambio de estado",
+    payment_confirmed: "Pago confirmado",
+    payment_amount_changed: "Monto actualizado",
+    payment_reference_changed: "Transacción actualizada",
+    payment_notes_changed: "Observaciones de pago",
+  };
+  return labels[eventType] ?? eventType;
+}
+
+function historyValue(eventType: string, field: string | undefined, value: string | undefined): string {
+  if (value === undefined || value === null || value === "") return "-";
+  if (field === "payment_status") return PAYMENT_LABELS[value] ?? value;
+  if (eventType === "payment_amount_changed" || field === "amount_paid") {
+    const cents = Number(value);
+    return Number.isFinite(cents) ? formatPrice(cents / 100) : value;
+  }
+  if (field === "payment_paid_at") return formatDateTime(value);
+  return value;
+}
+
+function orderStatusForFlow(value: OrderFlowState): Order["status"] {
+  switch (value) {
+    case "preparando": return "confirmado";
+    case "despachado":
+    case "en_transito": return "enviado";
+    case "entregado": return "entregado";
+    case "cancelado": return "cancelado";
+    case "sin_preparar":
+    case "problema":
+    default: return "no-concretado";
+  }
+}
 
 const PAYMENT_COLORS: Record<string, string> = {
   pending: "bg-amber-100 text-amber-700",
@@ -43,15 +127,6 @@ const PAYMENT_COLORS: Record<string, string> = {
   expired: "bg-gray-100 text-gray-600",
   discrepancy: "bg-red-100 text-red-700",
   rejected: "bg-red-100 text-red-700",
-};
-
-const SHIPPING_COLORS: Record<string, string> = {
-  sin_preparar: "bg-gray-100 text-gray-600",
-  preparando: "bg-blue-100 text-blue-700",
-  despachado: "bg-indigo-100 text-indigo-700",
-  en_transito: "bg-amber-100 text-amber-700",
-  entregado: "bg-green-100 text-green-700",
-  problema: "bg-red-100 text-red-700",
 };
 
 interface Summary {
@@ -95,6 +170,10 @@ export default function AdminPedidosPage() {
 
   const [selected, setSelected] = useState<Order | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [paymentConfirmOpen, setPaymentConfirmOpen] = useState(false);
+  const [paymentConfirming, setPaymentConfirming] = useState(false);
+  const paymentConfirmInFlightRef = useRef(false);
+  const patchQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [promptModal, setPromptModal] = useState<{ field: "transactionRef" | "carrier" | "trackingCode"; title: string; value: string } | null>(null);
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -174,6 +253,7 @@ export default function AdminPedidosPage() {
     } catch {
       setSelected(order);
     }
+    setPaymentConfirmOpen(false);
     setDetailOpen(true);
   };
 
@@ -190,7 +270,7 @@ export default function AdminPedidosPage() {
     setPromptModal(null);
   };
 
-  const patchOrder = async (id: string, body: any, msg?: string) => {
+  const patchOrderNow = async (id: string, body: any, msg?: string): Promise<boolean> => {
     try {
       const res = await fetch(`/api/admin/orders/${encodeURIComponent(id)}`, {
         method: "PATCH",
@@ -204,7 +284,7 @@ export default function AdminPedidosPage() {
       }
       if (msg) showToast(msg, "success");
       await load();
-      // update selected
+      // Actualizar el detalle sin recargar toda la página ni perder scroll.
       if (selected?.id === id) {
         const r = await fetch(`/api/admin/orders/${encodeURIComponent(id)}`);
         const d = await r.json();
@@ -214,6 +294,51 @@ export default function AdminPedidosPage() {
     } catch {
       showToast("Error de red", "error");
       return false;
+    }
+  };
+
+  /** Serializa cambios del pedido; evita respuestas/eventos simultáneos inconsistentes. */
+  const patchOrder = async (id: string, body: any, msg?: string): Promise<boolean> => {
+    const run = () => patchOrderNow(id, body, msg);
+    const result = patchQueueRef.current.then(run, run);
+    patchQueueRef.current = result.then(() => undefined, () => undefined);
+    return result;
+  };
+
+  const handleOrderFlowChange = async (value: OrderFlowState) => {
+    if (!selected) return;
+    const orderId = selected.id;
+
+    if (value === "cancelado") {
+      if (!(await confirm("¿Cancelar el pedido? Se liberará el stock."))) return;
+      await patchOrder(orderId, { status: "cancelado" }, "Estado: Pedido cancelado");
+      return;
+    }
+
+    const body: { status: Order["status"]; shipping?: { status: Exclude<OrderFlowState, "cancelado"> } } = {
+      status: orderStatusForFlow(value),
+      shipping: { status: value },
+    };
+    // `OrderFlowState` excluye `cancelado` en esta rama; el backend valida.
+    await patchOrder(orderId, body, `Estado: ${ORDER_FLOW_OPTIONS.find((opt) => opt.value === value)?.label ?? value}`);
+  };
+
+  const confirmPayment = async () => {
+    if (!selected || paymentConfirmInFlightRef.current) return; // Bloqueo síncrono + estado UI contra múltiples clics.
+    const orderId = selected.id;
+    const amountPaid = selected.total;
+    paymentConfirmInFlightRef.current = true;
+    setPaymentConfirming(true);
+    try {
+      await patchOrder(
+        orderId,
+        { payment: { status: "paid", amountPaid } },
+        "Pago confirmado"
+      );
+      setPaymentConfirmOpen(false);
+    } finally {
+      paymentConfirmInFlightRef.current = false;
+      setPaymentConfirming(false);
     }
   };
 
@@ -461,8 +586,8 @@ export default function AdminPedidosPage() {
                   </span>
                 </td>
                 <td className="px-4 py-3">
-                  <span className={`px-2 py-1 text-xs font-medium rounded-full ${SHIPPING_COLORS[o.shippingStatus || "sin_preparar"]}`}>
-                    {SHIPPING_LABELS[o.shippingStatus || "sin_preparar"]}
+                  <span className={`px-2 py-1 text-xs font-medium rounded-full ${ORDER_FLOW_COLORS[orderFlowState(o)]}`}>
+                    {ORDER_FLOW_OPTIONS.find((opt) => opt.value === orderFlowState(o))?.label ?? SHIPPING_LABELS[o.shippingStatus || "sin_preparar"]}
                   </span>
                 </td>
                 <td className="px-4 py-3">
@@ -503,52 +628,73 @@ export default function AdminPedidosPage() {
       </div>
 
       {/* Modal detalle */}
-      <Modal isOpen={detailOpen} onClose={() => setDetailOpen(false)} title={selected ? `Pedido ${selected.id}` : "Pedido"}>
+      <Modal
+        isOpen={detailOpen}
+        onClose={() => { setDetailOpen(false); setPaymentConfirmOpen(false); }}
+        title={selected ? `Pedido ${selected.id}` : "Pedido"}
+        size="lg"
+      >
         {selected && (
-          <div className="space-y-6 max-h-[80vh] overflow-y-auto">
-            {/* Identificación */}
-            <section>
-              <h3 className="font-semibold text-gray-900 mb-2">Identificación</h3>
-              <div className="grid grid-cols-2 gap-3 text-sm">
-                <div><span className="text-gray-500">Código:</span> {selected.id}</div>
-                <div><span className="text-gray-500">Fecha:</span> {new Date(selected.date).toLocaleString("es-AR")}</div>
-                <div><span className="text-gray-500">Actualizado:</span> {selected.updatedAt ? new Date(selected.updatedAt).toLocaleString("es-AR") : "-"}</div>
-              </div>
-              <div className="flex gap-2 mt-2">
-                <Button size="sm" variant="secondary" onClick={() => copy(selected.id, "Código")}>Copiar código</Button>
-                <Button size="sm" variant="secondary" onClick={() => copy(selected.customer.phone, "Teléfono")}>Copiar teléfono</Button>
+          <div className="space-y-5">
+            {/* Información general */}
+            <section className="rounded-xl border border-gray-200 bg-white p-4">
+              <h3 className="font-semibold text-gray-900 mb-4">Información general</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+                <div className="min-w-0"><span className="text-gray-500 block mb-1">Número de pedido</span><span className="font-medium break-words">{selected.id}</span></div>
+                <div><span className="text-gray-500 block mb-1">Fecha de creación</span><span>{formatDateTime(selected.date)}</span></div>
+                <div className="min-w-0">
+                  <label htmlFor={`order-flow-${selected.id}`} className="text-gray-500 block mb-1">Estado actual del pedido</label>
+                  <select
+                    id={`order-flow-${selected.id}`}
+                    className="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm bg-white text-gray-900"
+                    value={orderFlowState(selected)}
+                    onChange={(e) => { void handleOrderFlowChange(e.target.value as OrderFlowState); }}
+                  >
+                    {ORDER_FLOW_OPTIONS.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+                  </select>
+                </div>
+                <div><span className="text-gray-500 block mb-1">Estado actual del pago</span><span className="font-medium">{PAYMENT_LABELS[selected.paymentStatus || "pending"]}</span></div>
+                <div className="flex flex-wrap gap-2 sm:col-span-2">
+                  <Button size="sm" variant="secondary" onClick={() => copy(selected.id, "Código")}>Copiar código</Button>
+                  <span className="text-xs text-gray-500 self-center">Actualizado: {formatDateTime(selected.updatedAt)}</span>
+                </div>
               </div>
             </section>
 
             {/* Cliente */}
-            <section>
-              <h3 className="font-semibold text-gray-900 mb-2">Cliente</h3>
-              <div className="grid grid-cols-2 gap-3 text-sm">
-                <div><span className="text-gray-500">Nombre:</span> {selected.customer.name} {selected.customer.lastName}</div>
-                <div><span className="text-gray-500">Teléfono:</span> {selected.customer.phone}</div>
-                <div><span className="text-gray-500">Email:</span> {selected.customer.email || "-"}</div>
-                <div><span className="text-gray-500">Dirección:</span> {selected.customer.address || "-"}</div>
-                <div><span className="text-gray-500">Ciudad:</span> {selected.customer.city || "-"}</div>
-                <div><span className="text-gray-500">Provincia:</span> {selected.customer.province || "-"}</div>
-                <div><span className="text-gray-500">CP:</span> {selected.customer.postalCode || "-"}</div>
+            <section className="rounded-xl border border-gray-200 bg-white p-4">
+              <h3 className="font-semibold text-gray-900 mb-4">Información del cliente</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+                <div className="min-w-0"><span className="text-gray-500 block mb-1">Nombre</span><span className="break-words">{selected.customer.name} {selected.customer.lastName}</span></div>
+                <div className="min-w-0"><span className="text-gray-500 block mb-1">Correo electrónico</span><span className="break-all">{selected.customer.email || "-"}</span></div>
+                <div className="min-w-0"><span className="text-gray-500 block mb-1">Teléfono</span>{selected.customer.phone}</div>
+                <div className="flex flex-wrap gap-2 sm:col-span-2"><Button size="sm" variant="secondary" onClick={() => copy(selected.customer.phone, "Teléfono")}>Copiar teléfono</Button></div>
               </div>
             </section>
 
             {/* Productos */}
-            <section>
-              <h3 className="font-semibold text-gray-900 mb-2">Productos</h3>
-              <div className="space-y-2">
+            <section className="rounded-xl border border-gray-200 bg-white p-4">
+              <h3 className="font-semibold text-gray-900 mb-4">Productos</h3>
+              <div className="space-y-3">
                 {selected.items.map((it, i) => (
-                  <div key={i} className="flex justify-between text-sm border-b border-gray-100 pb-2">
-                    <div>
-                      <p className="font-medium">{it.name}</p>
-                      <p className="text-xs text-gray-500">{it.size} · Cant: {it.quantity} · {formatPrice(it.unitPrice)} c/u</p>
+                  <div key={`${it.productId}-${i}`} className="flex items-start gap-3 text-sm border-b border-gray-100 pb-3 last:border-0 last:pb-0">
+                    <div className="relative h-12 w-12 flex-shrink-0 overflow-hidden rounded-lg border border-gray-200 bg-gray-50">
+                      {it.image ? (
+                        <Image src={it.image} alt={it.name} fill className="object-cover" sizes="48px" />
+                      ) : (
+                        <span className="flex h-full w-full items-center justify-center text-[10px] text-gray-400">Sin imagen</span>
+                      )}
                     </div>
-                    <p className="font-medium">{formatPrice(it.subtotal)}</p>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium break-words">{it.name}</p>
+                      <p className="text-xs text-gray-500">Cantidad: {it.quantity} · Precio unitario: {formatPrice(it.unitPrice)}</p>
+                      {it.size && <p className="text-xs text-gray-400">{it.size}</p>}
+                    </div>
+                    <p className="font-medium whitespace-nowrap">{formatPrice(it.subtotal)}</p>
                   </div>
                 ))}
               </div>
-              <div className="mt-3 space-y-1 text-sm">
+              <div className="mt-4 space-y-1 text-sm">
                 <div className="flex justify-between"><span className="text-gray-600">Subtotal</span><span>{formatPrice(selected.subtotal)}</span></div>
                 <div className="flex justify-between"><span className="text-gray-600">Descuento</span><span>-{formatPrice(selected.discount ?? 0)}</span></div>
                 <div className="flex justify-between"><span className="text-gray-600">Envío</span><span>{selected.shippingCost === 0 ? "Gratis" : formatPrice(selected.shippingCost)}</span></div>
@@ -557,19 +703,50 @@ export default function AdminPedidosPage() {
             </section>
 
             {/* Pago */}
-            <section>
-              <h3 className="font-semibold text-gray-900 mb-2">Pago</h3>
-              <div className="grid grid-cols-2 gap-3 text-sm mb-3">
-                <div><span className="text-gray-500">Estado:</span> {PAYMENT_LABELS[selected.paymentStatus || "pending"]}</div>
-                <div><span className="text-gray-500">Método:</span> {selected.paymentMethod}</div>
-                <div><span className="text-gray-500">Abonado:</span> {formatPrice(selected.paymentAmountPaid ?? 0)}</div>
-                <div><span className="text-gray-500">Transacción:</span> {selected.paymentTransactionRef || "-"}</div>
-                <div><span className="text-gray-500">Pagado el:</span> {selected.paymentPaidAt ? new Date(selected.paymentPaidAt).toLocaleString("es-AR") : "-"}</div>
+            <section className="rounded-xl border border-gray-200 bg-white p-4">
+              <h3 className="font-semibold text-gray-900 mb-4">Pago</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm mb-4">
+                <div><span className="text-gray-500 block mb-1">Método de pago</span><span className="font-medium">{selected.paymentMethod}</span></div>
+                <div><span className="text-gray-500 block mb-1">Importe</span><span className="font-medium">{formatPrice(selected.total)}</span></div>
+                <div><span className="text-gray-500 block mb-1">Estado actual</span><span className="font-medium">{PAYMENT_LABELS[selected.paymentStatus || "pending"]}</span></div>
+                <div><span className="text-gray-500 block mb-1">Monto registrado</span><span>{formatPrice(selected.paymentAmountPaid ?? 0)}</span></div>
+                <div className="min-w-0"><span className="text-gray-500 block mb-1">Transacción</span><span className="break-all">{selected.paymentTransactionRef || "-"}</span></div>
+                <div className="min-w-0">
+                  <span className="text-gray-500 block mb-1">Fecha de confirmación efectiva</span>
+                  <span>{formatDateTime(selected.paymentPaidAt)}</span>
+                </div>
+                {selected.paymentPaidAt && selected.paymentStatus !== "paid" && (
+                  <p className="sm:col-span-2 rounded-lg bg-gray-50 p-3 text-xs text-gray-600">
+                    La fecha registra una confirmación anterior; el estado actual es <strong>{PAYMENT_LABELS[selected.paymentStatus || "pending"]}</strong>, no Pagado.
+                  </p>
+                )}
               </div>
+
+              <div className="mb-4">
+                <label htmlFor="payment-status" className="block text-xs text-gray-500 mb-1">Modificar estado de pago</label>
+                <select
+                  id="payment-status"
+                  className="w-full sm:w-72 px-3 py-2.5 border border-gray-300 rounded-lg text-sm bg-white"
+                  value={selected.paymentStatus || "pending"}
+                  onChange={(e) => { void patchOrder(selected.id, { payment: { status: e.target.value } }, "Estado de pago actualizado"); }}
+                >
+                  {Object.entries(PAYMENT_LABELS)
+                    .filter(([key]) => key !== "refunded" || isAdmin || selected.paymentStatus === "refunded")
+                    .map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                </select>
+              </div>
+
               <div className="flex flex-wrap gap-2">
-                <Button size="sm" onClick={() => patchOrder(selected.id, { payment: { status: "paid", amountPaid: selected.total } }, "Pago confirmado")}>
-                  Confirmar pago
-                </Button>
+                {selected.paymentStatus !== "paid" && (
+                  <Button
+                    size="sm"
+                    onClick={() => setPaymentConfirmOpen(true)}
+                    disabled={paymentConfirming}
+                    aria-busy={paymentConfirming}
+                  >
+                    {paymentConfirming ? "Confirmando pago..." : "Confirmar pago"}
+                  </Button>
+                )}
                 {isAdmin && selected.paymentTransactionRef && selected.paymentStatus === "paid" && (
                   <Button
                     size="sm"
@@ -597,57 +774,61 @@ export default function AdminPedidosPage() {
                   </Button>
                 )}
                 <Button size="sm" variant="secondary" onClick={() => setPromptModal({ field: "transactionRef", title: "Número de transacción/operación", value: selected.paymentTransactionRef || "" })}>
-                  Agregar transacción
+                  {selected.paymentTransactionRef ? "Editar transacción" : "Agregar transacción"}
                 </Button>
-                <select
-                  className="px-2 py-1 border border-gray-300 rounded text-sm"
-                  value={selected.paymentStatus || "pending"}
-                  onChange={(e) => patchOrder(selected.id, { payment: { status: e.target.value } }, "Estado de pago actualizado")}
-                >
-                  {Object.entries(PAYMENT_LABELS).map(([k, v]) => (
-                    <option key={k} value={k}>{v}</option>
-                  ))}
-                </select>
               </div>
+
+              <details className="mt-4 border-t border-gray-100 pt-4">
+                <summary className="cursor-pointer text-sm font-medium text-gray-800">Historial de cambios de pago</summary>
+                {(() => {
+                  const history = (selected.activityHistory ?? []).filter((event) => event.eventType.startsWith("payment_"));
+                  if (history.length === 0) return <p className="mt-3 text-sm text-gray-500">Aún no hay cambios registrados.</p>;
+                  return (
+                    <ol className="mt-3 space-y-3">
+                      {history.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((event) => (
+                        <li key={event.id} className="rounded-lg bg-gray-50 p-3 text-xs text-gray-600">
+                          <div className="flex flex-wrap justify-between gap-2"><strong className="text-gray-900">{paymentEventLabel(event.eventType)}</strong><time>{formatDateTime(event.createdAt)}</time></div>
+                          <p className="mt-1 break-words">
+                            {historyValue(event.eventType, event.field, event.oldValue)} → {historyValue(event.eventType, event.field, event.newValue)}
+                          </p>
+                          {event.actor && <p className="mt-1 text-gray-400">Actor: {event.actor}</p>}
+                        </li>
+                      ))}
+                    </ol>
+                  );
+                })()}
+              </details>
+
               <textarea
                 className="w-full mt-3 px-3 py-2 border border-gray-300 rounded-lg text-sm"
                 placeholder="Observaciones de pago"
                 defaultValue={selected.paymentNotes || ""}
-                onBlur={(e) => patchOrder(selected.id, { payment: { notes: e.target.value } })}
+                onBlur={(e) => { void patchOrder(selected.id, { payment: { notes: e.target.value } }); }}
                 rows={2}
               />
             </section>
 
             {/* Envío */}
-            <section>
-              <h3 className="font-semibold text-gray-900 mb-2">Envío</h3>
-              <div className="grid grid-cols-2 gap-3 text-sm mb-3">
-                <div><span className="text-gray-500">Estado:</span> {SHIPPING_LABELS[selected.shippingStatus || "sin_preparar"]}</div>
-                <div><span className="text-gray-500">Transporte:</span> {selected.shippingCarrier || "-"}</div>
-                <div><span className="text-gray-500">Tracking:</span> {selected.shippingTrackingCode || "-"}</div>
-                <div><span className="text-gray-500">Despachado:</span> {selected.shippingDispatchedAt ? new Date(selected.shippingDispatchedAt).toLocaleString("es-AR") : "-"}</div>
+            <section className="rounded-xl border border-gray-200 bg-white p-4">
+              <h3 className="font-semibold text-gray-900 mb-4">Envío</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm mb-4">
+                <div><span className="text-gray-500 block mb-1">Transportista</span><span className="font-medium break-words">{selected.shippingCarrier || "-"}</span></div>
+                <div className="min-w-0"><span className="text-gray-500 block mb-1">Número de tracking</span><span className="break-all">{selected.shippingTrackingCode || "-"}</span></div>
+                <div className="sm:col-span-2 min-w-0"><span className="text-gray-500 block mb-1">Dirección de envío</span><span className="break-words">{selected.customer.address || "-"}</span></div>
+                <div><span className="text-gray-500 block mb-1">Código postal</span><span>{selected.customer.postalCode || "-"}</span></div>
+                <div><span className="text-gray-500 block mb-1">Localidad</span><span>{selected.customer.city || "-"}</span></div>
+                <div><span className="text-gray-500 block mb-1">Provincia</span><span>{selected.customer.province || "-"}</span></div>
+                <div><span className="text-gray-500 block mb-1">Fecha de despacho</span><span>{formatDateTime(selected.shippingDispatchedAt)}</span></div>
+                <div><span className="text-gray-500 block mb-1">Fecha de entrega</span><span>{formatDateTime(shippingDeliveredAt(selected))}</span></div>
                 {selected.shippingTrackingCode && (
-                  <div className="col-span-2">
-                    <Button size="sm" variant="secondary" onClick={() => copy(selected.shippingTrackingCode || "", "Tracking")}>
-                      Copiar tracking
-                    </Button>
+                  <div className="sm:col-span-2">
+                    <Button size="sm" variant="secondary" onClick={() => copy(selected.shippingTrackingCode || "", "Tracking")}>Copiar tracking</Button>
                   </div>
                 )}
               </div>
-              <div className="flex flex-wrap gap-2 mb-2">
-                <Button size="sm" variant="secondary" onClick={() => setPromptModal({ field: "carrier", title: "Empresa de transporte", value: selected.shippingCarrier || "" })}>
-                  Transporte
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => patchOrder(selected.id, { shipping: { carrier: "Vía Cargo" } }, "Transporte Vía Cargo guardado")}
-                >
-                  Vía Cargo
-                </Button>
-                <Button size="sm" variant="secondary" onClick={() => setPromptModal({ field: "trackingCode", title: "Código de seguimiento", value: selected.shippingTrackingCode || "" })}>
-                  Tracking
-                </Button>
+              <div className="flex flex-wrap gap-2 mb-4">
+                <Button size="sm" variant="secondary" onClick={() => setPromptModal({ field: "carrier", title: "Empresa de transporte", value: selected.shippingCarrier || "" })}>Transportista</Button>
+                <Button size="sm" variant="secondary" onClick={() => setPromptModal({ field: "trackingCode", title: "Código de seguimiento", value: selected.shippingTrackingCode || "" })}>Tracking</Button>
                 {selected.shippingTrackingCode && selected.shippingCarrier === "Andreani" && (
                   <Button
                     size="sm"
@@ -724,15 +905,6 @@ export default function AdminPedidosPage() {
                     Generar envío Andreani
                   </Button>
                 )}
-                <select
-                  className="px-2 py-1 border border-gray-300 rounded text-sm"
-                  value={selected.shippingStatus || "sin_preparar"}
-                  onChange={(e) => patchOrder(selected.id, { shipping: { status: e.target.value } }, "Estado de envío actualizado")}
-                >
-                  {Object.entries(SHIPPING_LABELS).map(([k, v]) => (
-                    <option key={k} value={k}>{v}</option>
-                  ))}
-                </select>
               </div>
               <textarea
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
@@ -770,30 +942,30 @@ export default function AdminPedidosPage() {
               </div>
             </section>
 
-            {/* Estado de negocio */}
-            <section>
-              <h3 className="font-semibold text-gray-900 mb-2">Estado del pedido</h3>
-              <div className="flex flex-wrap gap-2">
-                {["no-concretado", "confirmado", "enviado", "entregado", "cancelado"].map((s) => (
-                  <button
-                    key={s}
-                    onClick={async () => {
-                      if (s === "cancelado" && !(await confirm("¿Cancelar el pedido? Se liberará el stock."))) return;
-                      patchOrder(selected.id, { status: s }, `Estado: ${s}`);
-                    }}
-                    className={`px-3 py-1 text-xs rounded-full border ${selected.status === s ? "bg-gold-600 text-white border-gold-600" : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"}`}
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-            </section>
-
             <div className="flex justify-end pt-4 border-t border-gray-200">
-              <Button variant="secondary" onClick={() => setDetailOpen(false)}>Cerrar</Button>
+              <Button variant="secondary" onClick={() => { setDetailOpen(false); setPaymentConfirmOpen(false); }}>Cerrar</Button>
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Confirmación independiente: Cancelar no emite PATCH ni modifica datos. */}
+      <Modal
+        isOpen={paymentConfirmOpen && !!selected}
+        onClose={() => { if (!paymentConfirming) setPaymentConfirmOpen(false); }}
+        title="Confirmar pago"
+        size="sm"
+        showCloseButton={false}
+      >
+        <p className="text-sm text-charcoal-800 whitespace-pre-line">
+          ¿Está seguro de que desea confirmar el pago de este pedido?
+        </p>
+        <div className="flex justify-end gap-3 mt-6">
+          <Button variant="secondary" disabled={paymentConfirming} onClick={() => setPaymentConfirmOpen(false)}>Cancelar</Button>
+          <Button disabled={paymentConfirming} aria-busy={paymentConfirming} onClick={() => { void confirmPayment(); }}>
+            {paymentConfirming ? "Confirmando..." : "Confirmar pago"}
+          </Button>
+        </div>
       </Modal>
 
       {/* Modal de edición rápida (transacción, transporte, tracking) */}

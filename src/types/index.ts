@@ -144,6 +144,19 @@ export interface Order {
   shippingNotes?: string;
   whatsappReference?: string;
   updatedAt?: string;
+  /** Historial append-only reutilizado; no crea un segundo sistema de eventos. */
+  activityHistory?: OrderActivitySnapshot[];
+}
+
+export interface OrderActivitySnapshot {
+  id: string;
+  eventType: string;
+  field?: string;
+  oldValue?: string;
+  newValue?: string;
+  createdAt: string;
+  actor?: string;
+  metadata?: Record<string, unknown> | null;
 }
 
 export interface FilterState {

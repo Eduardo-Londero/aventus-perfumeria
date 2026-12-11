@@ -60,6 +60,8 @@ export interface OrderRow {
   shipping_tracking_code: string | null;
   shipping_dispatched_at: string | null;
   shipping_status: string | null;
+  /** Reutilizado por Pedidos; se mantiene fuera del snapshot mínimo legacy. */
+  order_activity_log?: OrderActivityRow[];
   shipping_notes: string | null;
   whatsapp_reference: string | null;
   stock_released: boolean;
@@ -82,6 +84,17 @@ export interface OrderHistoryRow {
   payment_status: string | null;
   fulfillment_status: string | null;
   created_at: string;
+}
+
+export interface OrderActivityRow {
+  id: string;
+  event_type: string;
+  field: string | null;
+  old_value: string | null;
+  new_value: string | null;
+  created_at: string;
+  actor?: string | null;
+  metadata?: Record<string, unknown> | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -203,6 +216,22 @@ export function mapItemRow(row: OrderItemRow): OrderItemSnapshot {
   };
 }
 
+export function mapActivityRows(rows: OrderActivityRow[]): NonNullable<Order["activityHistory"]> {
+  return rows
+    .slice()
+    .sort((a, b) => a.created_at.localeCompare(b.created_at))
+    .map((row) => ({
+      id: row.id,
+      eventType: row.event_type,
+      field: row.field ?? undefined,
+      oldValue: row.old_value ?? undefined,
+      newValue: row.new_value ?? undefined,
+      createdAt: row.created_at,
+      actor: row.actor ?? undefined,
+      metadata: row.metadata ?? null,
+    }));
+}
+
 export function mapHistoryRows(rows: OrderHistoryRow[]): {
   status: OrderStatus;
   date: string;
@@ -228,11 +257,13 @@ export function mapOrderRow(
   row: OrderRow & {
     order_items?: OrderItemRow[];
     order_status_history?: OrderHistoryRow[];
+    order_activity_log?: OrderActivityRow[];
   },
   customerEmail = ""
 ): Order {
   const recipient = splitFullName(row.ship_recipient_name);
   const items = (row.order_items ?? []).map(mapItemRow);
+  const activityHistory = mapActivityRows(row.order_activity_log ?? []);
   let statusHistory = mapHistoryRows(row.order_status_history ?? []);
   if (statusHistory.length === 0) {
     // Defensa: sin historial, al menos dejar el estado actual y la fecha.
@@ -266,6 +297,7 @@ export function mapOrderRow(
     paymentMethod: row.payment_method,
     status: dbToDomainStatus(row.payment_status, row.fulfillment_status),
     statusHistory,
+    activityHistory,
     userId: row.user_id ?? undefined,
     observations: row.shipping_notes ?? row.internal_notes ?? undefined,
     stockReserved: !row.stock_released,

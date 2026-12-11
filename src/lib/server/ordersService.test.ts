@@ -28,7 +28,7 @@ const h = vi.hoisted(() => {
   };
 
   class FakeQuery {
-    private filters: Array<[string, "eq" | "in", any]> = [];
+    private filters: Array<[string, "eq" | "in" | "neq", any]> = [];
     private kind: "select" | "update" | "insert" | "delete" = "select";
     private payload: any = null;
     private cols = "";
@@ -58,6 +58,10 @@ const h = vi.hoisted(() => {
       this.filters.push([col, "eq", value]);
       return this;
     }
+    neq(col: string, value: any) {
+      this.filters.push([col, "neq", value]);
+      return this;
+    }
     in(col: string, values: any[]) {
       this.filters.push([col, "in", values]);
       return this;
@@ -73,9 +77,11 @@ const h = vi.hoisted(() => {
 
     private matched(): Row[] {
       return (state.db[this.table] ?? []).filter((r) =>
-        this.filters.every(([c, op, v]) =>
-          op === "eq" ? r[c] === v : Array.isArray(v) && v.includes(r[c])
-        )
+        this.filters.every(([c, op, v]) => {
+          if (op === "eq") return r[c] === v;
+          if (op === "neq") return r[c] !== v;
+          return Array.isArray(v) && v.includes(r[c]);
+        })
       );
     }
 
@@ -114,7 +120,8 @@ const h = vi.hoisted(() => {
         if (this.kind === "update") {
           const matched = this.matched();
           for (const r of matched) Object.assign(r, this.payload);
-          return { data: null, error: null };
+          if (this.wantSingle) return { data: matched[0] ?? null, error: null };
+          return { data: matched, error: null };
         }
         const rows = this.matched().map((r) => this.decorate(r));
         if (this.wantSingle) {
@@ -358,6 +365,105 @@ describe("updateOrder · stock", () => {
     expect(h.state.db.order_items[0].product_id).toBe("p2");
     expect(h.state.db.order_items[0].brand_name).toBe("Dior"); // resuelta desde brands
     expect(h.state.db.order_items[0].image_url).toBe("https://cdn.example.com/p2.avif");
+  });
+});
+
+describe("updateOrder · payment history", () => {
+  it("Pagado → Discrepancia → Pagado actualiza fecha sin borrar historial y sin eventos duplicados", async () => {
+    seed({ payment_status: "pending", payment_paid_at: null, payment_amount_paid_cents: 0 });
+
+    await updateOrder("AV-1001", { payment: { status: "paid", amountPaid: 1025 } }, "admin");
+    const firstPaidAt = order().payment_paid_at;
+    expect(order().payment_status).toBe("paid");
+    expect(order().payment_amount_paid_cents).toBe(102500);
+    expect(firstPaidAt).toBeTruthy();
+
+    await updateOrder("AV-1001", { payment: { status: "discrepancy" } }, "admin");
+    expect(order().payment_status).toBe("discrepancy");
+    expect(order().payment_paid_at).toBe(firstPaidAt); // confirmación anterior no se borra
+    expect(h.state.db.order_activity_log.filter((e) => e.event_type === "payment_status_changed")).not.toHaveLength(0);
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await updateOrder("AV-1001", { payment: { status: "paid", amountPaid: 1025 } }, "admin");
+    expect(order().payment_status).toBe("paid");
+    expect(order().payment_paid_at).not.toBe(firstPaidAt); // nueva confirmación efectiva
+    expect(h.state.db.order_activity_log.filter((e) => e.event_type === "payment_confirmed")).toHaveLength(2);
+
+    const paidTransitions = h.state.db.order_activity_log.filter(
+      (e) => e.event_type === "payment_confirmed" && e.new_value === "paid"
+    );
+    expect(paidTransitions).toHaveLength(2); // pendiente→paid + discrepancia→paid
+    expect(h.state.db.order_activity_log.some((e) => e.old_value === "paid" && e.new_value === "discrepancy")).toBe(true);
+    expect(h.state.db.order_activity_log.some((e) => e.old_value === "discrepancy" && e.new_value === "paid")).toBe(true);
+  });
+
+  it("Confirmar pago rechaza monto inválido", async () => {
+    seed({ payment_status: "pending", payment_paid_at: null });
+    await expect(updateOrder("AV-1001", { payment: { status: "paid", amountPaid: -1 } }, "admin")).rejects.toThrow(/monto/i);
+    expect(order().payment_status).toBe("pending");
+  });
+
+  it("Confirmar pago es no-op si ya está paid y no duplica historial", async () => {
+    seed({ payment_status: "paid", payment_paid_at: "2026-12-01T00:00:00.000Z", payment_amount_paid_cents: 102500 });
+    await updateOrder("AV-1001", { payment: { status: "paid", amountPaid: 1025 } }, "admin");
+    expect(order().payment_paid_at).toBe("2026-12-01T00:00:00.000Z");
+    expect(h.state.db.order_activity_log.filter((e) => e.event_type === "payment_confirmed")).toHaveLength(0);
+  });
+
+  it("Confirmar pago concurrente sólo inserta una confirmación", async () => {
+    seed({ payment_status: "pending", payment_paid_at: null, payment_amount_paid_cents: 0 });
+    await Promise.all([
+      updateOrder("AV-1001", { payment: { status: "paid", amountPaid: 1025 } }, "admin-a"),
+      updateOrder("AV-1001", { payment: { status: "paid", amountPaid: 1025 } }, "admin-b"),
+    ]);
+    expect(order().payment_status).toBe("paid");
+    expect(h.state.db.order_activity_log.filter((e) => e.event_type === "payment_confirmed")).toHaveLength(1);
+  });
+});
+
+describe("updateOrder · unified shipping + fulfillment", () => {
+  it("seis estados sincronizan logística + pedido; transportista + tracking + fecha de despacho persisten", async () => {
+    await updateOrder("AV-1001", { shipping: { status: "sin_preparar" } }, "admin");
+    expect(order().shipping_status).toBe("sin_preparar");
+    expect(["awaiting_payment", "processing"]).toContain(order().fulfillment_status);
+
+    await updateOrder("AV-1001", { shipping: { status: "preparando" } }, "admin");
+    expect(order().fulfillment_status).toBe("processing");
+
+    await updateOrder("AV-1001", { shipping: { status: "despachado", carrier: "Vía Cargo", trackingCode: "VC-123" } }, "admin");
+    expect(order().fulfillment_status).toBe("shipped");
+    expect(order().shipping_carrier).toBe("Vía Cargo");
+    expect(order().shipping_tracking_code).toBe("VC-123");
+    expect(order().shipping_dispatched_at).toBeTruthy();
+
+    await updateOrder("AV-1001", { shipping: { status: "en_transito" } }, "admin");
+    expect(order().fulfillment_status).toBe("shipped");
+
+    await updateOrder("AV-1001", { shipping: { status: "entregado" } }, "admin");
+    expect(order().fulfillment_status).toBe("delivered");
+    expect(order().shipping_status).toBe("entregado");
+
+    await updateOrder("AV-1001", { shipping: { status: "problema" } }, "admin");
+    expect(order().shipping_status).toBe("problema");
+    expect(order().fulfillment_status).toBe("delivered"); // incidencia no inventa cancelación/entrega; se conserva historial
+    expect(h.state.db.order_activity_log.filter((e) => e.event_type === "shipping_status_changed").length).toBeGreaterThanOrEqual(5);
+  });
+
+  it("rechaza estado inválido antes de escribir", async () => {
+    await expect(updateOrder("AV-1001", { shipping: { status: "no_existe" as never } }, "admin")).rejects.toThrow(/inválido/i);
+    expect(order().shipping_status).toBe("sin_preparar");
+  });
+
+  it("cancelado + reactivación por sólo shipping no pierde ni duplica stock", async () => {
+    await updateOrder("AV-1001", { status: "cancelado" }, "admin");
+    const releasedStock = product().stock;
+    const releasedSold = product().sold_count;
+    expect(order().stock_released).toBe(true);
+
+    await updateOrder("AV-1001", { shipping: { status: "preparando" } }, "admin");
+    expect(order().stock_released).toBe(false);
+    expect(product().stock).toBe(releasedStock - 2);
+    expect(product().sold_count).toBe(releasedSold + 2);
   });
 });
 

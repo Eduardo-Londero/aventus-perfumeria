@@ -149,6 +149,7 @@ export async function POST(req: NextRequest) {
   const patch: Record<string, any> = {
     shipping_carrier: "Andreani",
     shipping_status: "despachado",
+    fulfillment_status: "shipped",
     shipping_dispatched_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   };

@@ -85,12 +85,75 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+const PAYMENT_STATUS_VALUES = [
+  "pending",
+  "partial",
+  "paid",
+  "refunded",
+  "expired",
+  "discrepancy",
+  "rejected",
+] as const satisfies readonly PaymentStatus[];
+
+const SHIPPING_STATUS_VALUES = [
+  "sin_preparar",
+  "preparando",
+  "despachado",
+  "en_transito",
+  "entregado",
+  "problema",
+] as const satisfies readonly ShippingStatus[];
+
+const ORDER_STATUS_VALUES = [
+  "no-concretado",
+  "confirmado",
+  "enviado",
+  "entregado",
+  "cancelado",
+] as const satisfies readonly OrderStatus[];
+
+const FULFILLMENT_STATUS_VALUES = [
+  "awaiting_payment",
+  "processing",
+  "ready_for_pickup",
+  "shipped",
+  "delivered",
+  "cancelled",
+] as const satisfies readonly FulfillmentStatus[];
+
+function includesValue<T extends readonly string[]>(values: T, value: unknown): value is T[number] {
+  return typeof value === "string" && values.includes(value);
+}
+
+function shippingToFulfillment(
+  shippingStatus: ShippingStatus,
+  currentFulfillment?: string
+): FulfillmentStatus {
+  switch (shippingStatus) {
+    case "sin_preparar":
+      if (currentFulfillment === "cancelled") return "awaiting_payment";
+      return currentFulfillment === "awaiting_payment" ? "awaiting_payment" : "processing";
+    case "preparando":
+      return "processing";
+    case "despachado":
+    case "en_transito":
+      return "shipped";
+    case "entregado":
+      return "delivered";
+    case "problema":
+      if (currentFulfillment === "cancelled") return "processing";
+      return includesValue(FULFILLMENT_STATUS_VALUES, currentFulfillment)
+        ? currentFulfillment
+        : "processing";
+  }
+}
+
 function domainToDbStatus(status: OrderStatus, currentPayment?: string): { payment_status: string; fulfillment_status: string } {
   switch (status) {
     case "no-concretado":
       return { payment_status: "pending", fulfillment_status: "awaiting_payment" };
     case "confirmado":
-      return { payment_status: "paid", fulfillment_status: "processing" };
+      return { payment_status: currentPayment ?? "pending", fulfillment_status: "processing" };
     case "enviado":
       return { payment_status: "paid", fulfillment_status: "shipped" };
     case "entregado":
@@ -311,7 +374,7 @@ export async function createManualOrder(
   // 10. Re-leer con items e historial
   const { data: full } = await admin
     .from("orders")
-    .select("*, order_items(*), order_status_history(*)")
+    .select("*, order_items(*), order_status_history(*), order_activity_log(*)")
     .eq("id", orderId)
     .single();
 
@@ -355,11 +418,102 @@ export interface OrderUpdateInput {
   whatsappReference?: string;
 }
 
+function isConfirmPaymentOnly(input: OrderUpdateInput): boolean {
+  const payment = input.payment;
+  if (payment?.status !== "paid") return false;
+  const rootKeys = Object.keys(input).filter((key) => input[key as keyof OrderUpdateInput] !== undefined);
+  if (rootKeys.some((key) => key !== "payment")) return false;
+  const paymentKeys = Object.keys(payment).filter(
+    (key) => (payment as Record<string, unknown>)[key] !== undefined
+  );
+  return paymentKeys.every((key) => key === "status" || key === "amountPaid");
+}
+
+/**
+ * Confirmación atómica reutilizada por Confirmar pago.
+ *
+ * `UPDATE ... WHERE payment_status <> 'paid'` + verificación de fila afectada
+ * impide que dos clics/requests simultáneos generen dos confirmaciones o dos
+ * eventos. Si otra operación ya marcó `paid`, es no-op; nunca se renueva la
+ * fecha ni se inserta historial por un clic duplicado.
+ */
+export async function confirmOrderPayment(
+  orderNumber: string,
+  actor: string,
+  amountPaid?: number
+): Promise<Order> {
+  const admin = getSupabaseAdmin();
+  const { data: current, error: cErr } = await admin
+    .from("orders")
+    .select("*")
+    .eq("order_number", orderNumber)
+    .single();
+  if (cErr || !current) throw new Error("Pedido no encontrado.");
+
+  if (current.payment_status === "paid") {
+    const existing = await fetchOrder(orderNumber);
+    if (!existing) throw new Error("Pedido no encontrado.");
+    return existing;
+  }
+
+  if (amountPaid !== undefined && (typeof amountPaid !== "number" || !Number.isFinite(amountPaid) || amountPaid < 0)) {
+    throw new ValidationError("El monto pagado debe ser un número válido no negativo.");
+  }
+
+  const orderId = current.id;
+  const paidAt = nowIso();
+  const paidAmountCents = amountPaid !== undefined ? pesosToCents(amountPaid) : (current.total_cents ?? 0);
+  const { data: updated, error: uErr } = await admin
+    .from("orders")
+    .update({
+      payment_status: "paid",
+      payment_amount_paid_cents: paidAmountCents,
+      payment_paid_at: paidAt,
+      payment_updated_at: paidAt,
+      payment_updated_by: null,
+      updated_at: paidAt,
+    })
+    .eq("id", orderId)
+    .neq("payment_status", "paid")
+    .select("id")
+    .maybeSingle();
+  if (uErr) throw new Error(`No se pudo actualizar el pedido: ${uErr.message}`);
+
+  if (!updated) {
+    const existing = await fetchOrder(orderNumber);
+    if (!existing) throw new Error("Pedido no encontrado.");
+    return existing; // Otra request ya confirmó; no duplicar evento.
+  }
+
+  const { error: aErr } = await admin.from("order_activity_log").insert({
+    order_id: orderId,
+    actor,
+    event_type: "payment_confirmed",
+    field: "payment_status",
+    old_value: current.payment_status,
+    new_value: "paid",
+    metadata: {
+      payment_paid_at: paidAt,
+      payment_amount_paid_cents: paidAmountCents,
+      payment_status_from: current.payment_status,
+      payment_status_to: "paid",
+    },
+  });
+  if (aErr) throw new Error(`Pago confirmado, pero no se pudo registrar historial: ${aErr.message}`);
+
+  const full = await fetchOrder(orderNumber);
+  if (!full) throw new Error("Pedido no encontrado.");
+  return full;
+}
+
 export async function updateOrder(
   orderNumber: string,
   input: OrderUpdateInput,
   actor: string
 ): Promise<Order> {
+  if (isConfirmPaymentOnly(input)) {
+    return confirmOrderPayment(orderNumber, actor, input.payment?.amountPaid);
+  }
   const admin = getSupabaseAdmin();
 
   // Leer pedido actual
@@ -371,6 +525,19 @@ export async function updateOrder(
   if (cErr || !current) throw new Error("Pedido no encontrado.");
 
   const orderId = current.id;
+
+  // También proteger llamadas backend que sólo envían `shipping`. Al reactivar
+  // un pedido cancelado no basta con cambiar `fulfillment_status`: hay que
+  // restaurar el stock una sola vez y `stock_released`. Reusar `updateOrder`
+  // con `status=no-concretado` + `shipping` conserva todos los demás cambios.
+  if (
+    current.fulfillment_status === "cancelled" &&
+    input.status === undefined &&
+    includesValue(SHIPPING_STATUS_VALUES, input.shipping?.status)
+  ) {
+    return updateOrder(orderNumber, { ...input, status: "no-concretado" }, actor);
+  }
+
   const patch: any = {};
   const activity: any[] = [];
 
@@ -427,15 +594,31 @@ export async function updateOrder(
   // Pago
   if (input.payment) {
     const pay = input.payment;
+    if (pay.status !== undefined && !includesValue(PAYMENT_STATUS_VALUES, pay.status)) {
+      throw new ValidationError(`Estado de pago inválido: ${String(pay.status)}`);
+    }
     if (pay.status !== undefined && pay.status !== current.payment_status) {
       patch.payment_status = pay.status;
       activity.push({ event_type: "payment_status_changed", field: "payment_status", old_value: current.payment_status, new_value: pay.status });
-      if (pay.status === "paid" && !current.payment_paid_at) {
+      if (pay.status === "paid" && current.payment_status !== "paid") {
         patch.payment_paid_at = nowIso();
-        activity.push({ event_type: "payment_confirmed", field: "payment_paid_at", old_value: null, new_value: patch.payment_paid_at });
+        patch.payment_amount_paid_cents =
+          pay.amountPaid !== undefined
+            ? pesosToCents(pay.amountPaid)
+            : current.total_cents;
+        activity.push({
+          event_type: "payment_confirmed",
+          field: "payment_paid_at",
+          old_value: current.payment_paid_at,
+          new_value: patch.payment_paid_at,
+          metadata: { payment_status_from: current.payment_status, payment_status_to: "paid" },
+        });
       }
     }
     if (pay.amountPaid !== undefined) {
+      if (typeof pay.amountPaid !== "number" || !Number.isFinite(pay.amountPaid) || pay.amountPaid < 0) {
+        throw new ValidationError("El monto pagado debe ser un número válido no negativo.");
+      }
       const cents = pesosToCents(pay.amountPaid);
       if (cents !== (current.payment_amount_paid_cents ?? 0)) {
         patch.payment_amount_paid_cents = cents;
@@ -468,10 +651,25 @@ export async function updateOrder(
       patch.shipping_tracking_code = sh.trackingCode;
       activity.push({ event_type: "shipping_tracking_changed", field: "shipping_tracking_code", old_value: current.shipping_tracking_code, new_value: sh.trackingCode });
     }
+    if (sh.status !== undefined && !includesValue(SHIPPING_STATUS_VALUES, sh.status)) {
+      throw new ValidationError(`Estado de pedido inválido: ${String(sh.status)}`);
+    }
     if (sh.status !== undefined && sh.status !== current.shipping_status) {
       patch.shipping_status = sh.status;
       activity.push({ event_type: "shipping_status_changed", field: "shipping_status", old_value: current.shipping_status, new_value: sh.status });
-      if (sh.status === "despachado" && !current.shipping_dispatched_at) {
+
+      const nextFulfillment = shippingToFulfillment(sh.status, current.fulfillment_status);
+      if (patch.fulfillment_status === undefined) patch.fulfillment_status = nextFulfillment;
+      if (patch.fulfillment_status !== current.fulfillment_status && !activity.some((a) => a.event_type === "status_changed")) {
+        activity.push({
+          event_type: "status_changed",
+          field: "fulfillment_status",
+          old_value: current.fulfillment_status,
+          new_value: patch.fulfillment_status,
+        });
+      }
+
+      if (["despachado", "en_transito", "entregado"].includes(sh.status) && !current.shipping_dispatched_at) {
         patch.shipping_dispatched_at = nowIso();
       }
       // Email de despacho
@@ -527,94 +725,108 @@ export async function updateOrder(
     }
   }
 
-  // Estado de negocio (status)
+  // Estado de negocio unificado. `shipping_status` guarda el estado solicitado;
+  // `fulfillment_status` se mantiene sincronizado para filtros, Dashboard y
+  // pedidos existentes. Pago NUNCA se modifica por `input.status`.
   if (input.status !== undefined) {
+    if (!includesValue(ORDER_STATUS_VALUES, input.status)) {
+      throw new ValidationError(`Estado del pedido inválido: ${String(input.status)}`);
+    }
+
     const db = domainToDbStatus(input.status, current.payment_status);
-    if (db.payment_status !== current.payment_status || db.fulfillment_status !== current.fulfillment_status) {
-      // Estados independientes:
-      //   - pago se actualiza por `input.payment`, no por `input.status`.
-      //   - logística se actualiza aquí.
-      // Sólo `cancelado` administra automáticamente el pago (reembolso vs
-      // cancelado sin pago) si no se indica `payment.status` explícitamente.
-      patch.fulfillment_status = db.fulfillment_status;
-      if (input.status === "cancelado" && input.payment?.status === undefined) {
-        patch.payment_status = db.payment_status;
-      }
-      activity.push({ event_type: "status_changed", field: "status", old_value: current.fulfillment_status, new_value: db.fulfillment_status });
+    let targetFulfillment = db.fulfillment_status;
+    if (input.status === "cancelado") {
+      targetFulfillment = "cancelled";
+    } else if (includesValue(SHIPPING_STATUS_VALUES, input.shipping?.status)) {
+      targetFulfillment = shippingToFulfillment(input.shipping.status, current.fulfillment_status);
+    }
 
-      // Cancelar → liberar stock (una vez)
-      if (input.status === "cancelado" && !current.stock_released) {
-        const { data: items } = await admin.from("order_items").select("product_id, quantity").eq("order_id", orderId);
-        for (const it of items ?? []) {
-          const { data: prod } = await admin.from("products").select("stock, sold_count").eq("id", it.product_id).single();
-          if (prod) {
-            await admin.from("products").update({
-              stock: (prod.stock ?? 0) + it.quantity,
-              sold_count: Math.max(0, (prod.sold_count ?? 0) - it.quantity),
-            }).eq("id", it.product_id);
-          }
-        }
-        patch.stock_released = true;
-        await admin.from("order_status_history").insert({
-          order_id: orderId,
-          actor,
-          payment_status: db.payment_status,
-          fulfillment_status: db.fulfillment_status,
-          reason: "Cancelado desde el panel",
-        });
-        if (current.customer_email) {
-          const tpl = orderCancelledEmail({
-            orderNumber,
-            customerName: current.customer_name ?? "Cliente",
-            customerEmail: current.customer_email,
-            total: centsToPesos(current.total_cents ?? 0).toLocaleString("es-AR", { style: "currency", currency: "ARS" }),
-            items: [],
-          });
-          void sendEmail({ to: current.customer_email, subject: tpl.subject, html: tpl.html }).catch(() => undefined);
-        }
-        await admin.from("order_activity_log").insert({
-          order_id: orderId,
-          actor,
-          event_type: "stock_released",
-          metadata: { reason: "cancelled" },
-        });
-      }
+    const currentlyCancelled = current.fulfillment_status === "cancelled";
+    const fulfillmentChanged = targetFulfillment !== current.fulfillment_status;
+    patch.fulfillment_status = targetFulfillment;
 
-      // Re-activar un pedido cancelado → volver a reservar el stock.
-      // Sin esto el pedido queda activo pero con el stock ya devuelto: la
-      // misma unidad podría venderse dos veces y, como `stock_released`
-      // queda en true, una futura cancelación no devolvería nada (caso
-      // real: AV-1067, cancelado y re-activado 8 segundos después).
-      const leavingCancelled =
-        current.fulfillment_status === "cancelled" &&
-        db.fulfillment_status !== "cancelled";
-      if (leavingCancelled && current.stock_released) {
-        const { data: reholdItems } = await admin
-          .from("order_items")
-          .select("product_id, quantity")
-          .eq("order_id", orderId);
-        for (const it of reholdItems ?? []) {
-          const { data: prod } = await admin
-            .from("products")
-            .select("stock, sold_count")
-            .eq("id", it.product_id)
-            .single();
-          if (prod) {
-            // `stock >= 0` es CHECK de la tabla: no se puede bajar de 0.
-            await admin.from("products").update({
-              stock: Math.max(0, (prod.stock ?? 0) - it.quantity),
-              sold_count: (prod.sold_count ?? 0) + it.quantity,
-            }).eq("id", it.product_id);
-          }
+    if (input.status === "cancelado" && input.payment?.status === undefined) {
+      patch.payment_status = db.payment_status;
+    }
+    if (fulfillmentChanged && !activity.some((a) => a.event_type === "status_changed")) {
+      activity.push({
+        event_type: "status_changed",
+        field: "fulfillment_status",
+        old_value: current.fulfillment_status,
+        new_value: targetFulfillment,
+      });
+    }
+
+    // Cancelar → liberar stock (una vez)
+    if (input.status === "cancelado" && !current.stock_released) {
+      const { data: items } = await admin.from("order_items").select("product_id, quantity").eq("order_id", orderId);
+      for (const it of items ?? []) {
+        const { data: prod } = await admin.from("products").select("stock, sold_count").eq("id", it.product_id).single();
+        if (prod) {
+          await admin.from("products").update({
+            stock: (prod.stock ?? 0) + it.quantity,
+            sold_count: Math.max(0, (prod.sold_count ?? 0) - it.quantity),
+          }).eq("id", it.product_id);
         }
-        patch.stock_released = false;
-        activity.push({
-          event_type: "stock_reheld",
-          field: "stock_released",
-          old_value: "true",
-          new_value: "false",
-        });
       }
+      patch.stock_released = true;
+      await admin.from("order_status_history").insert({
+        order_id: orderId,
+        actor,
+        payment_status: db.payment_status,
+        fulfillment_status: db.fulfillment_status,
+        reason: "Cancelado desde el panel",
+      });
+      if (current.customer_email) {
+        const tpl = orderCancelledEmail({
+          orderNumber,
+          customerName: current.customer_name ?? "Cliente",
+          customerEmail: current.customer_email,
+          total: centsToPesos(current.total_cents ?? 0).toLocaleString("es-AR", { style: "currency", currency: "ARS" }),
+          items: [],
+        });
+        void sendEmail({ to: current.customer_email, subject: tpl.subject, html: tpl.html }).catch(() => undefined);
+      }
+      await admin.from("order_activity_log").insert({
+        order_id: orderId,
+        actor,
+        event_type: "stock_released",
+        metadata: { reason: "cancelled" },
+      });
+    }
+
+    // Re-activar un pedido cancelado → volver a reservar el stock.
+    // Sin esto el pedido queda activo pero con el stock ya devuelto: la
+    // misma unidad podría venderse dos veces y, como `stock_released`
+    // queda en true, una futura cancelación no devolvería nada (caso
+    // real: AV-1067, cancelado y re-activado 8 segundos después).
+    const leavingCancelled = currentlyCancelled && targetFulfillment !== "cancelled";
+    if (leavingCancelled && current.stock_released) {
+      const { data: reholdItems } = await admin
+        .from("order_items")
+        .select("product_id, quantity")
+        .eq("order_id", orderId);
+      for (const it of reholdItems ?? []) {
+        const { data: prod } = await admin
+          .from("products")
+          .select("stock, sold_count")
+          .eq("id", it.product_id)
+          .single();
+        if (prod) {
+          // `stock >= 0` es CHECK de la tabla: no se puede bajar de 0.
+          await admin.from("products").update({
+            stock: Math.max(0, (prod.stock ?? 0) - it.quantity),
+            sold_count: (prod.sold_count ?? 0) + it.quantity,
+          }).eq("id", it.product_id);
+        }
+      }
+      patch.stock_released = false;
+      activity.push({
+        event_type: "stock_reheld",
+        field: "stock_released",
+        old_value: "true",
+        new_value: "false",
+      });
     }
   }
 
@@ -741,7 +953,7 @@ export async function updateOrder(
   // Re-leer
   const { data: full } = await admin
     .from("orders")
-    .select("*, order_items(*), order_status_history(*)")
+    .select("*, order_items(*), order_status_history(*), order_activity_log(*)")
     .eq("id", orderId)
     .single();
 
@@ -852,7 +1064,7 @@ export async function fetchOrder(orderNumber: string): Promise<Order | null> {
   const admin = getSupabaseAdmin();
   const { data, error } = await admin
     .from("orders")
-    .select("*, order_items(*), order_status_history(*)")
+    .select("*, order_items(*), order_status_history(*), order_activity_log(*)")
     .eq("order_number", orderNumber)
     .single();
   if (error || !data) return null;

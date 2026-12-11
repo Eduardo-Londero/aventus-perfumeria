@@ -40,7 +40,7 @@ No afirmamos smoke test desplegado en Vercel.
 | 6 Categorías | CRUD + activación + persistencia + safe delete incl. inactivos + imagen cleanup | Aceptación real por categoría no exhaustiva. |
 | 7 Marcas | CRUD + activación + persistencia + safe delete incl. inactivos + imagen cleanup | Aceptación real por marca no exhaustiva. |
 | 8 Géneros | CRUD + activación + persistencia + safe delete incl. inactivos | Aceptación real por género no exhaustiva. |
-| 9 Pedidos | Pago independiente + logística independiente + tracking + Vía Cargo manual + cancelación + stock + reembolso audit + reembolso idempotence | **Reembolso real Mercado Pago no verificado.** **Email real no verificado.** No todos los historiales renderizados en E2E. |
+| 9 Pedidos | Pago independiente + logística independiente + tracking + Vía Cargo manual + cancelación + stock + reembolso audit + reembolso idempotence | **Reembolso real Mercado Pago no verificado.** El token tiene prefijo sandbox, pero no tiene permisos: `403 MPForbiddenError: At least one policy returned UNAUTHORIZED`. No se simula. **Email real no verificado.** No todos los historiales renderizados en E2E. |
 | 10 Home | Activar/desactivar/orden; sin fallback erróneo a semilla; home vacío; banners | Smoke producción no verificado. |
 | 11 Vía Cargo | **Manual** transportista + tracking | **Automático bloqueado**: no API oficial + credenciales + sandbox. |
 | 12 Auditoría | `audit_log` + RLS + append-only + actor + antes/después + filtros + panel + instrumentación + reembolso + sanitization | No verificación exhaustiva acción por acción en producción; no exportación. |

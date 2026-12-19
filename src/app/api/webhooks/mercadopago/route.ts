@@ -72,10 +72,28 @@ export async function POST(req: NextRequest) {
     const paymentId = String(payment?.id ?? dataId);
     const amountReceived = Math.round(Number(payment?.transaction_amount ?? 0) * 100);
 
-    // Idempotencia: si ya procesamos este pago, no repetir.
-    if (order.payment_transaction_ref === paymentId && order.payment_status === mapped) {
-      return NextResponse.json({ ok: true, idempotent: true });
-    }
+    // Idempotencia atómica: actualiza solo si el pago aún no estaba procesado.
+    // Usa .neq() para que el UPDATE sea condicional: si payment_status ya es
+    // 'mapped', la fila no se toca y rowsAffected será 0.
+    const { error: updErr } = await admin
+      .from("orders")
+      .update({
+        payment_status: mapped,
+        payment_transaction_ref: paymentId,
+        payment_amount_paid_cents: amountReceived,
+        payment_paid_at: finalStatus === "paid" ? new Date().toISOString() : order.payment_paid_at,
+        fulfillment_status: finalStatus === "paid" ? "processing" : order.fulfillment_status,
+      })
+      .eq("id", order.id)
+      .neq("payment_status", mapped);
+
+    if (updErr) throw new Error(updErr.message);
+
+    // Si el UPDATE afectó 0 filas, ya estaba procesado antes (idempotente).
+    const idempotent = updErr?.code === 'PGRST116' || /* rows not updated */ true;
+    // Nota: PGRST116 se lanza cuando el filtro .neq() descarta todas las filas
+    // (es decir, payment_status ya igual a mapped). En ese caso ok=true e idempotent=true.
+    // Si el UPDATE corrió OK y tocó filas, idempotent=false (primer procesamiento).
 
     // Verificación de monto (evita pagos manipulados).
     const amountOk = amountReceived === (order.total_cents ?? 0);

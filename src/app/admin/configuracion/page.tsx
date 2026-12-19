@@ -427,9 +427,20 @@ export default function AdminConfiguracionPage() {
           <h2 className="text-lg font-semibold text-gray-900 mb-1">Respaldo de datos</h2>
           <p className="text-sm text-gray-500 mb-4">Descarga un respaldo JSON de catálogo, pedidos, home y carrito. No modifica datos.</p>
           <div className="flex flex-wrap items-center gap-3">
-            <button type="button" onClick={() => { void handleExportBackup(); }} className="px-5 py-3 bg-gold-600 text-white font-medium rounded-lg hover:bg-gold-700 transition-colors">Exportar respaldo (JSON)</button>
+            <button
+              type="button"
+              onClick={() => { void handleExportBackup(); }}
+              title="Descarga un JSON con el catálogo (productos, categorías, marcas y géneros), pedidos, secciones del home y el carrito. El archivo queda en tu equipo; no se sube a la nube. Para recuperarlo se usa el script import-to-supabase, que hoy solo reimporta el catálogo."
+              className="px-5 py-3 bg-gold-600 text-white font-medium rounded-lg hover:bg-gold-700 transition-colors"
+            >
+              Exportar respaldo (JSON)
+            </button>
             <span className="text-xs text-gray-500">Backend activo: {getDataBackend()}</span>
           </div>
+          <p className="mt-3 text-xs leading-relaxed text-gray-500">
+            Qué hace: descarga <code className="rounded bg-gray-100 px-1 py-0.5">aventus-dump-YYYY-MM-DD.json</code> a tu equipo (no se guarda en la nube ni modifica datos).
+            Cómo se recupera: con <code className="rounded bg-gray-100 px-1 py-0.5">npm run import:supabase -- --file &lt;archivo.json&gt;</code> (dry-run) y luego <code className="rounded bg-gray-100 px-1 py-0.5">--execute</code>; hoy restaura solo el catálogo (productos, categorías, marcas, géneros y sus relaciones). Pedidos, home y carrito quedan en el JSON pero no se importan.
+          </p>
         </section>
 
         <p className="text-sm text-gray-500">Información de contacto se administra en <strong>Contacto</strong>; información institucional en <strong>Nosotros</strong>.</p>

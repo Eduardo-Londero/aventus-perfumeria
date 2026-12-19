@@ -7,6 +7,7 @@ import { useToast } from "@/context/ToastContext";
 import { dbProducts } from "@/lib/db";
 import { useCatalogSync } from "@/hooks/useCatalogSync";
 import { formatPrice, siteConfig } from "@/config/site";
+import { formatRecentActivity } from "@/lib/auditPresentation";
 import { useAuth } from "@/context/AuthContext";
 import {
   buildDashboardPrintHtml,
@@ -1444,16 +1445,19 @@ export default function AdminDashboard() {
           <p className="text-sm text-gray-500">Sin actividad reciente.</p>
         ) : (
           <div className="space-y-2">
-            {activity.map((a) => (
-              <div key={a.id} className="flex items-center justify-between text-sm border-b border-gray-100 pb-2">
-                <div>
-                  <span className="font-medium text-gray-900">{a.event_type}</span>
-                  {a.orderNumber && <span className="text-gray-500"> · {a.orderNumber}</span>}
-                  {a.customerName && <span className="text-gray-400"> · {a.customerName}</span>}
+            {activity.map((a) => {
+              const labels = formatRecentActivity(a);
+              return (
+                <div key={a.id} className="flex items-center justify-between text-sm border-b border-gray-100 pb-2">
+                  <div>
+                    <span className="font-medium text-gray-900">{labels.action}</span>
+                    {labels.reference && <span className="text-gray-500"> · {labels.reference}</span>}
+                    {labels.actor && <span className="text-gray-400"> · por {labels.actor}</span>}
+                  </div>
+                  <span className="text-xs text-gray-400">{new Date(a.created_at).toLocaleString("es-AR")}</span>
                 </div>
-                <span className="text-xs text-gray-400">{new Date(a.created_at).toLocaleString("es-AR")}</span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

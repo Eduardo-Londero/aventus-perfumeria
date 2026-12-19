@@ -12,7 +12,11 @@ import { formatPrice } from "@/config/site";
 // Etiquetas de acciones
 // ---------------------------------------------------------------------------
 
-/** Acciones exactas (también las que no provienen de `recordAudit`). */
+/**
+ * Acciones exactas. Incluye las que hoy registra `recordAudit`, las que inserta
+ * SQL/RPC y los tipos históricos de `order_activity_log` que pueden aparecer en
+ * registros antiguos de "Actividad reciente" (la tabla es append-only).
+ */
 const ACTION_LABELS: Record<string, string> = {
   create: "Creación",
   update: "Actualización",
@@ -25,6 +29,47 @@ const ACTION_LABELS: Record<string, string> = {
   price_update: "Actualización de precio",
   order_status_change: "Cambio de estado del pedido",
   admin_promote_user: "Promoción de usuario a administrador",
+  audit: "Auditoría",
+
+  // Etiquetas en inglés que pueden haber quedado en registros históricos.
+  product_created: "Producto creado",
+  product_updated: "Producto actualizado",
+  product_deleted: "Producto eliminado",
+  order_created: "Pedido creado",
+  order_updated: "Pedido actualizado",
+  order_completed: "Pedido completado",
+  payment_received: "Pago recibido",
+  payment_pending: "Pago pendiente",
+  customer_registered: "Cliente registrado",
+  customer_updated: "Cliente actualizado",
+  employee_created: "Empleado creado",
+  employee_deleted: "Empleado eliminado",
+  stock_updated: "Stock actualizado",
+  price_updated: "Precio actualizado",
+  content_updated: "Contenido actualizado",
+
+  // Eventos históricos del historial de pedidos (order_activity_log).
+  created: "Creado",
+  payment_confirmed: "Pago confirmado",
+  payment_webhook_processed: "Pago procesado automáticamente",
+  shipping_created: "Envío creado",
+  payment_status_changed: "Estado de pago actualizado",
+  payment_amount_changed: "Monto de pago actualizado",
+  payment_reference_changed: "Referencia de pago actualizada",
+  payment_notes_changed: "Observaciones de pago actualizadas",
+  shipping_carrier_changed: "Transportista actualizado",
+  shipping_tracking_changed: "Seguimiento actualizado",
+  shipping_status_changed: "Estado de envío actualizado",
+  status_changed: "Estado actualizado",
+  shipping_notes_changed: "Observaciones de envío actualizadas",
+  internal_notes_changed: "Notas internas actualizadas",
+  customer_notes_changed: "Notas del cliente actualizadas",
+  whatsapp_reference_changed: "Referencia de WhatsApp actualizada",
+  discount_changed: "Descuento actualizado",
+  shipping_cost_changed: "Costo de envío actualizado",
+  stock_released: "Stock liberado",
+  stock_reheld: "Stock retenido",
+  items_replaced: "Productos del pedido reemplazados",
 };
 
 /** Verbo que termina la acción (ej. `products_create`, `order_refund`). */
@@ -128,6 +173,30 @@ const WORD_LABELS: Record<string, string> = {
   nosotros: "Nosotros",
   contacto: "Contacto",
   configuracion: "Configuración",
+  payment: "Pago",
+  confirmed: "Confirmado",
+  received: "Recibido",
+  pending: "Pendiente",
+  completed: "Completado",
+  registered: "Registrado",
+  webhook: "Webhook",
+  processed: "Procesado",
+  carrier: "Transportista",
+  tracking: "Seguimiento",
+  notes: "Observaciones",
+  discount: "Descuento",
+  released: "Liberado",
+  reheld: "Retenido",
+  items: "Productos",
+  whatsapp: "WhatsApp",
+  reference: "Referencia",
+  action: "Acción",
+  unknown: "Desconocido",
+  added: "Agregado",
+  removed: "Eliminado",
+  sent: "Enviado",
+  enabled: "Habilitado",
+  disabled: "Deshabilitado",
 };
 
 function capitalize(value: string): string {
@@ -253,6 +322,36 @@ export function formatReference(
   const concept = singular ? capitalize(singular) : formatEntity(rawConcept);
   if (!identifier) return concept;
   return `${concept}: ${identifier}`;
+}
+
+// ---------------------------------------------------------------------------
+// Actividad reciente del Dashboard
+// ---------------------------------------------------------------------------
+
+export interface RecentActivityEntry {
+  event_type?: string | null;
+  action?: string | null;
+  orderNumber?: string | null;
+  customerName?: string | null;
+  actor_name?: string | null;
+}
+
+export interface RecentActivityLabels {
+  action: string;
+  reference: string | null;
+  actor: string | null;
+}
+
+/**
+ * Etiquetas legibles para "Actividad reciente". Los identificadores y nombres
+ * propios se conservan tal cual; `customerName` del servicio es el actor.
+ */
+export function formatRecentActivity(entry: RecentActivityEntry): RecentActivityLabels {
+  return {
+    action: formatAction(entry.event_type || entry.action),
+    reference: entry.orderNumber ? `Pedido: ${entry.orderNumber}` : null,
+    actor: entry.customerName || entry.actor_name || null,
+  };
 }
 
 // ---------------------------------------------------------------------------

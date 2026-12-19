@@ -5,6 +5,7 @@ import {
   formatAction,
   formatDescription,
   formatEntity,
+  formatRecentActivity,
   formatReference,
 } from "@/lib/auditPresentation";
 
@@ -53,9 +54,63 @@ describe("formatAction", () => {
     }
   });
 
+  it("traduce los eventos históricos del historial de pedidos", () => {
+    const cases: Array<[string, string]> = [
+      ["created", "Creado"],
+      ["payment_confirmed", "Pago confirmado"],
+      ["payment_webhook_processed", "Pago procesado automáticamente"],
+      ["shipping_created", "Envío creado"],
+      ["customer_updated", "Cliente actualizado"],
+      ["payment_status_changed", "Estado de pago actualizado"],
+      ["payment_amount_changed", "Monto de pago actualizado"],
+      ["payment_reference_changed", "Referencia de pago actualizada"],
+      ["payment_notes_changed", "Observaciones de pago actualizadas"],
+      ["shipping_carrier_changed", "Transportista actualizado"],
+      ["shipping_tracking_changed", "Seguimiento actualizado"],
+      ["shipping_status_changed", "Estado de envío actualizado"],
+      ["status_changed", "Estado actualizado"],
+      ["shipping_notes_changed", "Observaciones de envío actualizadas"],
+      ["internal_notes_changed", "Notas internas actualizadas"],
+      ["customer_notes_changed", "Notas del cliente actualizadas"],
+      ["whatsapp_reference_changed", "Referencia de WhatsApp actualizada"],
+      ["discount_changed", "Descuento actualizado"],
+      ["shipping_cost_changed", "Costo de envío actualizado"],
+      ["stock_released", "Stock liberado"],
+      ["stock_reheld", "Stock retenido"],
+      ["items_replaced", "Productos del pedido reemplazados"],
+    ];
+    for (const [event, expected] of cases) {
+      expect(formatAction(event)).toBe(expected);
+    }
+  });
+
+  it("traduce etiquetas en inglés de registros antiguos", () => {
+    const cases: Array<[string, string]> = [
+      ["Product created", "Producto creado"],
+      ["Product updated", "Producto actualizado"],
+      ["Product deleted", "Producto eliminado"],
+      ["Order created", "Pedido creado"],
+      ["Order updated", "Pedido actualizado"],
+      ["Order completed", "Pedido completado"],
+      ["Payment received", "Pago recibido"],
+      ["Payment pending", "Pago pendiente"],
+      ["Customer registered", "Cliente registrado"],
+      ["Customer updated", "Cliente actualizado"],
+      ["Employee created", "Empleado creado"],
+      ["Employee deleted", "Empleado eliminado"],
+      ["Stock updated", "Stock actualizado"],
+      ["Price updated", "Precio actualizado"],
+      ["Content updated", "Contenido actualizado"],
+    ];
+    for (const [event, expected] of cases) {
+      expect(formatAction(event)).toBe(expected);
+    }
+  });
+
   it("muestra una etiqueta legible para acciones desconocidas", () => {
     expect(formatAction("foo_bar")).toBe("Foo bar");
     expect(formatAction("foo_bar")).not.toContain("_");
+    expect(formatAction("payment_unknown")).toBe("Pago Desconocido");
     expect(formatAction(null)).toBe("Acción no especificada");
   });
 });
@@ -249,5 +304,59 @@ describe("buildChangeView", () => {
     expect(view.beforeNote).toBe("Sin cambios registrados.");
     expect(view.before).toEqual([]);
     expect(view.after).toEqual([]);
+  });
+});
+
+describe("formatRecentActivity", () => {
+  it("traduce la actividad reciente sin alterar pedidos ni nombres propios", () => {
+    const labels = formatRecentActivity({
+      event_type: "order_refund",
+      orderNumber: "AVT-0042",
+      customerName: "María López",
+    });
+    expect(labels).toEqual({
+      action: "Reembolso de pedido",
+      reference: "Pedido: AVT-0042",
+      actor: "María López",
+    });
+  });
+
+  it("traduce actividades de administradores y empleados de todos los módulos", () => {
+    const cases: Array<[string, string]> = [
+      ["products_create", "Creación de producto"],
+      ["products_delete", "Eliminación de producto"],
+      ["employee_delete", "Eliminación de empleado"],
+      ["shipping_costs_update", "Actualización de costos de envío"],
+      ["nosotros_update", "Actualización de contenido de Nosotros"],
+      ["admin_promote_user", "Promoción de usuario a administrador"],
+      ["payment_confirmed", "Pago confirmado"],
+    ];
+    for (const [event, expected] of cases) {
+      expect(formatRecentActivity({ event_type: event }).action).toBe(expected);
+    }
+  });
+
+  it("usa action si no hay event_type y deja referencias vacías", () => {
+    expect(formatRecentActivity({ action: "order_create" })).toEqual({
+      action: "Creación de pedido",
+      reference: null,
+      actor: null,
+    });
+  });
+
+  it("nunca devuelve un evento técnico en inglés", () => {
+    const events = [
+      "order_update",
+      "employee_update",
+      "home_sections_replace",
+      "status_changed",
+      "Product created",
+      "payment_unknown",
+    ];
+    for (const event of events) {
+      const label = formatRecentActivity({ event_type: event }).action;
+      expect(label).not.toContain("_");
+      expect(label).not.toMatch(/\b(create|update|delete|order|product|employee|payment|status)\b/i);
+    }
   });
 });

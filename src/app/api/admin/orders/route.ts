@@ -112,7 +112,7 @@ export async function POST(req: NextRequest) {
   }
 
   // El guard devuelve el payload del admin (sub = id del admin de panel).
-  const adminId = (guard as any)?.sub ? `admin:${(guard as any).sub}` : "admin:panel";
+  const adminId = guard.sub ? `admin:${guard.sub}` : "admin:panel";
 
   try {
     const order = await createManualOrder(body as ManualOrderInput, adminId);

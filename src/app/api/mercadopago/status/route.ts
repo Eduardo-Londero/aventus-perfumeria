@@ -48,7 +48,7 @@ export async function GET(req: NextRequest) {
     if (!order) {
       return NextResponse.json({ ok: false, message: "Pedido no encontrado." }, { status: 404 });
     }
-    if (order.user_id && order.user_id !== userId) {
+    if (!order.user_id || order.user_id !== userId) {
       return NextResponse.json({ ok: false, message: "No autorizado." }, { status: 403 });
     }
 

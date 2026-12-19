@@ -1,6 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import {
+  buildChangeView,
+  formatAction,
+  formatDescription,
+  formatEntity,
+  formatReference,
+  type ChangeLine,
+} from "@/lib/auditPresentation";
 
 interface AuditEntry {
   id: number;
@@ -30,15 +38,26 @@ interface AuditResponse {
   message?: string;
 }
 
-function JsonView({ value }: { value: unknown }) {
-  if (value === null || value === undefined) return <span className="text-gray-400">—</span>;
+function ChangeCell({
+  lines,
+  note,
+  emptyLabel,
+}: {
+  lines: ChangeLine[];
+  note: string | null;
+  emptyLabel: string;
+}) {
+  if (note) return <p className="text-xs font-medium text-gold-700">{note}</p>;
+  if (lines.length === 0) return <span className="text-gray-400">{emptyLabel}</span>;
   return (
-    <details className="max-w-md">
-      <summary className="cursor-pointer text-gold-600">Ver datos</summary>
-      <pre className="mt-2 p-3 bg-gray-950 text-gray-100 rounded-lg overflow-auto text-[11px] max-h-72">
-        {JSON.stringify(value, null, 2)}
-      </pre>
-    </details>
+    <div className="max-w-xs space-y-1">
+      {lines.map((line, index) => (
+        <div key={`${line.label}-${index}`} className="text-xs leading-snug">
+          <span className="text-gray-500">{line.label}:</span>{" "}
+          <span className="font-medium text-gray-900 break-words">{line.value}</span>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -137,19 +156,22 @@ export default function AdminAuditoriaPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {entries.map((entry) => (
-                <tr key={entry.id} className="hover:bg-gray-50 align-top">
-                  <td className="px-4 py-3 text-gray-500 whitespace-nowrap">{new Date(entry.created_at).toLocaleString("es-AR")}</td>
-                  <td className="px-4 py-3 font-medium text-gray-900">{entry.actor_name || entry.actor || "—"}</td>
-                  <td className="px-4 py-3 text-gray-600">{entry.actor_role || "—"}</td>
-                  <td className="px-4 py-3 text-gray-600">{entry.module || entry.entity || "—"}</td>
-                  <td className="px-4 py-3 text-gray-600">{entry.action}</td>
-                  <td className="px-4 py-3 text-gray-600">{entry.order_number || entry.entity_id || "—"}</td>
-                  <td className="px-4 py-3 text-gray-600">{entry.description || "—"}</td>
-                  <td className="px-4 py-3"><JsonView value={entry.before_data} /></td>
-                  <td className="px-4 py-3"><JsonView value={entry.after_data} /></td>
-                </tr>
-              ))}
+              {entries.map((entry) => {
+                const change = buildChangeView(entry.before_data, entry.after_data, entry.action);
+                return (
+                  <tr key={entry.id} className="hover:bg-gray-50 align-top">
+                    <td className="px-4 py-3 text-gray-500 whitespace-nowrap">{new Date(entry.created_at).toLocaleString("es-AR")}</td>
+                    <td className="px-4 py-3 font-medium text-gray-900">{entry.actor_name || entry.actor || "—"}</td>
+                    <td className="px-4 py-3 text-gray-600">{entry.actor_role || "—"}</td>
+                    <td className="px-4 py-3 text-gray-600">{formatEntity(entry.module || entry.entity)}</td>
+                    <td className="px-4 py-3 text-gray-600">{formatAction(entry.action)}</td>
+                    <td className="px-4 py-3 text-gray-600">{formatReference(entry.entity, entry.module, entry.order_number, entry.entity_id)}</td>
+                    <td className="px-4 py-3 text-gray-600">{formatDescription(entry.description)}</td>
+                    <td className="px-4 py-3"><ChangeCell lines={change.before} note={change.beforeNote} emptyLabel="No existía." /></td>
+                    <td className="px-4 py-3"><ChangeCell lines={change.after} note={change.afterNote} emptyLabel="Sin datos." /></td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

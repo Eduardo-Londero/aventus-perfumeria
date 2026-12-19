@@ -957,8 +957,12 @@ export default function AdminDashboard() {
       {kpis && (
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 mb-6">
           <KpiCard title="Facturación" value={formatPrice(kpis.totalRevenue)} change={kpis.comparison.revenueChange} />
-          <KpiCard title="Cobrado" value={formatPrice(kpis.collectedRevenue)} sub={`${kpis.paidOrders} pagados`} />
-          <KpiCard title="Pend. cobro" value={formatPrice(kpis.pendingCollection)} sub={`${kpis.pendingPayment} pedidos`} />
+          {user.role === "admin" && (
+            <>
+              <KpiCard title="Cobrado" value={formatPrice(kpis.collectedRevenue)} sub={`${kpis.paidOrders} pagados`} />
+              <KpiCard title="Pend. cobro" value={formatPrice(kpis.pendingCollection)} sub={`${kpis.pendingPayment} pedidos`} />
+            </>
+          )}
           <KpiCard title="Pedidos" value={kpis.totalOrders} sub={`${kpis.cancelledOrders} cancelados`} change={kpis.comparison.ordersChange} />
           <KpiCard title="Ticket prom." value={formatPrice(kpis.averageTicket)} change={kpis.comparison.ticketChange} />
           <KpiCard title="Pend. despacho" value={kpis.pendingDispatch} sub={`${kpis.lowStockProducts} productos con stock bajo`} />
